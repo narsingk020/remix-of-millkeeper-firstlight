@@ -1,13 +1,5 @@
 {
   "version": "7",
   "dialect": "postgresql",
-  "entries": [
-    {
-      "idx": 0,
-      "version": "7",
-      "when": 1798189195100,
-      "tag": "0000_plant_unload_plans_and_locks",
-      "breakpoints": true
-    }
-  ]
+  "entries": []
 }
