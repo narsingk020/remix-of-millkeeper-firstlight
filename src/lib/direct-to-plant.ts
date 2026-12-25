@@ -59,3 +59,19 @@ export function settleUnload(
     return { id: share.id, name: share.name ?? "—", quantity: take };
   });
 }
+
+/**
+ * The room a place still has for the truck being completed: its capacity less what it holds
+ * and less the loads other movements have on their way in. `own` is what this truck itself
+ * reserved there, which is not counted against it. No capacity set means no limit (null).
+ */
+export function roomLeftForUnload(place: {
+  capacity: unknown;
+  quantity: unknown;
+  arriving?: unknown;
+  own?: unknown;
+}): number | null {
+  if (place.capacity == null || place.capacity === "") return null;
+  const others = Math.max(0, Number(place.arriving || 0) - Math.max(0, Number(place.own || 0)));
+  return Math.max(0, Number(place.capacity || 0) - Number(place.quantity || 0) - others);
+}

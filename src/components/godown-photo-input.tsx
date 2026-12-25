@@ -11,7 +11,11 @@ const BUCKET = "godown-photos";
 export async function getSignedGodownUrl(path: string, expiresIn = 3600): Promise<string | null> {
   if (!path) return null;
   if (path.startsWith("http")) return path;
-  const { data } = await supabase.storage.from(BUCKET).createSignedUrl(path, expiresIn);
+  const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, expiresIn);
+  if (error) {
+    console.error("Godown photo link could not be made:", error);
+    return null;
+  }
   return data?.signedUrl ?? null;
 }
 
@@ -24,20 +28,37 @@ export function GodownPhotoThumb({
 }) {
   const { t } = useLanguage();
   const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
+    setFailed(false);
     if (!path) {
       setUrl(null);
       return;
     }
-    getSignedGodownUrl(path).then((u) => {
-      if (active) setUrl(u);
-    });
+    getSignedGodownUrl(path)
+      .then((u) => {
+        if (!active) return;
+        setUrl(u);
+        setFailed(!u);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
     return () => {
       active = false;
     };
   }, [path]);
   if (!path) return null;
+  if (failed) {
+    return (
+      <div
+        className={`${className ?? "h-24 w-24 rounded"} grid place-items-center border bg-muted p-1 text-center text-[10px] text-muted-foreground`}
+      >
+        {t("Photo could not be loaded")}
+      </div>
+    );
+  }
   if (!url) return <div className={className ?? "h-24 w-24 rounded bg-muted animate-pulse"} />;
   return (
     <a href={url} target="_blank" rel="noreferrer">
@@ -69,16 +90,36 @@ export function GodownPhotoInput({
   const cameraRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  // Photos uploaded from this form and not kept: only these are deleted when removed or replaced.
+  const uploadedHere = useRef<Set<string>>(new Set());
+  const discard = (path: string | null) => {
+    if (!path || !uploadedHere.current.has(path)) return;
+    uploadedHere.current.delete(path);
+    void supabase.storage
+      .from(BUCKET)
+      .remove([path])
+      .then(({ error }: { error: unknown }) => {
+        if (error) console.error("Godown photo could not be deleted:", error);
+      });
+  };
 
   useEffect(() => {
     let active = true;
+    setPreviewFailed(false);
     if (!value) {
       setPreviewUrl(null);
       return;
     }
-    getSignedGodownUrl(value).then((u) => {
-      if (active) setPreviewUrl(u);
-    });
+    getSignedGodownUrl(value)
+      .then((u) => {
+        if (!active) return;
+        setPreviewUrl(u);
+        setPreviewFailed(!u);
+      })
+      .catch(() => {
+        if (active) setPreviewFailed(true);
+      });
     return () => {
       active = false;
     };
@@ -95,6 +136,8 @@ export function GodownPhotoInput({
         upsert: false,
       });
       if (error) throw error;
+      discard(value);
+      uploadedHere.current.add(path);
       onChange(path);
       toast.success(t("Photo uploaded"));
     } catch (e: any) {
@@ -149,9 +192,22 @@ export function GodownPhotoInput({
           <Upload className="h-4 w-4 mr-1" /> {t("Upload")}
         </Button>
         {value && (
-          <Button type="button" variant="ghost" size="sm" onClick={() => onChange(null)}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              discard(value);
+              onChange(null);
+            }}
+          >
             <X className="h-4 w-4 mr-1" /> {t("Remove")}
           </Button>
+        )}
+        {value && previewFailed && (
+          <span className="ml-auto text-xs text-muted-foreground">
+            {t("Photo could not be loaded")}
+          </span>
         )}
         {previewUrl && (
           <a href={previewUrl} target="_blank" rel="noreferrer" className="ml-auto">

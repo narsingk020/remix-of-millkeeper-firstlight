@@ -1,5 +1,27 @@
 {
   "version": "7",
   "dialect": "postgresql",
-  "entries": []
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798194106691,
+      "tag": "0000_intake_audit_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798194323251,
+      "tag": "0001_batch_number_skips_taken_numbers",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798194417175,
+      "tag": "0002_several_trucks_one_lot_per_place",
+      "breakpoints": true
+    }
+  ]
 }

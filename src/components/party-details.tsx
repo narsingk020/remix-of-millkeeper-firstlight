@@ -1,3 +1,4 @@
+import { loadedRows } from "@/lib/loaded-rows";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -153,14 +154,15 @@ export function PartyDetailsPanel() {
   const { data: parties = [] } = useQuery({
     queryKey: ["parties"],
     queryFn: async () =>
-      (
+      loadedRows(
         await supabase
           .from("parties")
           .select(
             "id, name, party_category, default_expense_category, default_collection_category, phone, truck_number, created_at, updated_at",
           )
-          .order("name")
-      ).data ?? [],
+          .order("name"),
+        "Party details",
+      ),
   });
 
   // Do not auto-select a party on load. Require the user to click a party.
@@ -178,13 +180,17 @@ export function PartyDetailsPanel() {
     setShowBatchDialog(true);
     // fetch sales associated with this batch
     try {
-      const { data } = await supabase
-        .from("sales")
-        .select("id, sale_date, product, quantity_qtl, total_amount, truck_number, created_by")
-        .eq("paddy_batch_id", batch.id)
-        .order("sale_date", { ascending: false });
-      setBatchDetails({ sales: data ?? [] });
-    } catch (e) {
+      const sales = loadedRows(
+        await supabase
+          .from("sales")
+          .select("id, sale_date, product, quantity_qtl, total_amount, truck_number, created_by")
+          .eq("paddy_batch_id", batch.id)
+          .order("sale_date", { ascending: false }),
+        "Party details",
+      );
+      setBatchDetails({ sales });
+    } catch {
+      // loadedRows has already said the list could not be loaded.
       setBatchDetails({ sales: [] });
     }
   };
@@ -402,7 +408,10 @@ export function PartyDetailsPanel() {
           .order("intake_date", { ascending: false }),
       ]);
 
-      const supplierPaymentsResp = batchesResp.data?.length
+      const rows = (result: { data: any[] | null; error: unknown }) =>
+        loadedRows(result, "Party details");
+      const batchRows = rows(batchesResp);
+      const supplierPaymentsResp = batchRows.length
         ? await supabase
             .from("supplier_payments")
             .select(
@@ -410,12 +419,12 @@ export function PartyDetailsPanel() {
             )
             .in(
               "batch_id",
-              batchesResp.data.map((b: any) => b.id),
+              batchRows.map((b: any) => b.id),
             )
             .order("payment_date", { ascending: false })
         : { data: [] as any[], error: null };
 
-      const supplierPayments = (supplierPaymentsResp.data ?? []).map((payment: any) => ({
+      const supplierPayments = rows(supplierPaymentsResp).map((payment: any) => ({
         id: payment.id,
         expense_date: payment.payment_date,
         recorded_at: payment.created_at,
@@ -429,7 +438,7 @@ export function PartyDetailsPanel() {
         source: "batch_payment",
       }));
 
-      const expenses = [...(expensesResp.data ?? []), ...supplierPayments].sort(
+      const expenses = [...rows(expensesResp), ...supplierPayments].sort(
         (a: any, b: any) => {
           const aDate = new Date(a.expense_date).getTime();
           const bDate = new Date(b.expense_date).getTime();
@@ -439,26 +448,25 @@ export function PartyDetailsPanel() {
 
       const records = [
         ...expenses,
-        ...(collectionsResp.data ?? []),
-        ...(loansResp.data ?? []),
-        ...(salesResp.data ?? []),
+        ...rows(collectionsResp),
+        ...rows(loansResp),
+        ...rows(salesResp),
       ];
       const userIds = Array.from(
         new Set(records.map((record: any) => record.created_by).filter(Boolean)),
       );
       const profiles =
         userIds.length > 0
-          ? ((await supabase.from("profiles").select("id, email, full_name").in("id", userIds))
-              .data ?? [])
+          ? rows(await supabase.from("profiles").select("id, email, full_name").in("id", userIds))
           : [];
 
       return {
         expenses,
-        collections: collectionsResp.data ?? [],
-        loans: loansResp.data ?? [],
-        sales: salesResp.data ?? [],
-        batches: batchesResp.data ?? [],
-        paddyIntakes: truckOwnerIntakesResp.data ?? [],
+        collections: rows(collectionsResp),
+        loans: rows(loansResp),
+        sales: rows(salesResp),
+        batches: batchRows,
+        paddyIntakes: rows(truckOwnerIntakesResp),
         profiles,
       };
     },

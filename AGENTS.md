@@ -51,4 +51,5 @@ use the editor.
 - The browser never writes `storage_places.quantity`; stock leaving with no destination uses `take_stock_out_of_storage`, and every source check subtracts `storage_place_reserved` (issues waiting for Transfer Complete). Why: a direct edit skips the lock, the record and the staff check.
 - Godown details entered when an unload starts carry that unload's id (`godown_arrival_plans.workflow_id`); the completing database function names it in the transaction setting `app.godown_arrival_workflow`, which `apply_godown_arrival_plan` matches. Why: two arrivals of one weight must not swap lots.
 - Database functions touching several `storage_places` lock them first with one `ORDER BY id FOR UPDATE`. Why: no deadlocks.
-- Plant list reads use `loadedRows` (`src/lib/loaded-rows.ts`); movement buttons take a synchronous lock (`createInFlight`, `src/lib/in-flight.ts`, or a ref). Why: a failed read is not an empty list; state cannot stop a second tap.
+- List reads use `loadedRows`; movement buttons take a synchronous lock (`createInFlight` or a ref). Why: a failed read is not an empty list; state cannot stop a second tap.
+- Intake: `issue_truck_to_unload` saves batch and truck in one step; a godown arrival needs godown details. Why: nothing half-saved.

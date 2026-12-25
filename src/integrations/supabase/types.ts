@@ -5249,6 +5249,7 @@ export type Database = {
         }
         Returns: string
       }
+      default_process_key: { Args: Record<PropertyKey, never>; Returns: string }
       dryer_holding_metadata: {
         Args: { p_dryer_id: string; p_include_holding_id?: string }
         Returns: {
@@ -5379,6 +5380,27 @@ export type Database = {
       issue_to_mill: {
         Args: { p_source_event_id: string; p_source_silo_id: string }
         Returns: string
+      }
+      issue_truck_to_unload: {
+        Args: {
+          p_deduction_pct?: number
+          p_govt_agency_id?: string
+          p_gross_weight: number
+          p_intake_date?: string
+          p_issue_number?: number
+          p_moisture_pct?: number
+          p_owner_name: string
+          p_owner_party_id?: string
+          p_owner_type: Database["public"]["Enums"]["owner_type"]
+          p_purchase_rate?: number
+          p_remarks?: string
+          p_storage_choice: Database["public"]["Enums"]["storage_choice"]
+          p_truck_number?: string
+          p_truck_owner_party_id?: string
+          p_truck_sheet_number?: string
+          p_variety?: string
+        }
+        Returns: Json
       }
       join_distinct_labels: { Args: { p_values: string[] }; Returns: string }
       land_intake_in_place: {
@@ -5662,6 +5684,7 @@ export type Database = {
         Args: {
           p_batti_id?: string
           p_intake_id: string
+          p_lot_number?: string
           p_place_ids: string[]
           p_process?: string
         }

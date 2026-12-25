@@ -104,7 +104,8 @@ import { isPlacePicked } from "@/lib/place-picks";
 import { usePlacePick } from "@/lib/use-place-picks";
 import { PLACE_KIND_LABELS, isGodownKind, isRiceKind, placeEntries } from "@/lib/storage-moves";
 import { useRiceLotRecords } from "@/lib/use-rice-lots";
-import { planUnload, settleUnload } from "@/lib/direct-to-plant";
+import { planUnload, roomLeftForUnload, settleUnload } from "@/lib/direct-to-plant";
+import { createInFlight } from "@/lib/in-flight";
 import { canonicalVariety, distinctVarieties, suggestVarieties } from "@/lib/variety-suggestions";
 
 /** What goes into one godown, saved by the database together with the unload completion. */
@@ -341,13 +342,9 @@ function Intake() {
         .select("bag_size")
         .not("bag_size", "is", null)
         .order("created_at", { ascending: false });
-      if (res.error) {
-        console.error("bag sizes query error:", res.error);
-        return [];
-      }
       // Get unique bag sizes from all records
       const uniqueSizes = new Set<string>();
-      (res.data ?? []).forEach((batch: any) => {
+      loadedRows(res).forEach((batch: any) => {
         if (batch.bag_size && batch.bag_size.trim()) {
           uniqueSizes.add(batch.bag_size.trim());
         }
@@ -471,19 +468,26 @@ function Intake() {
     },
     onError: (e: any) => toast.error(e.message),
   });
+  // Taken the moment a button is tapped, so a fast second tap never repeats the action.
+  const actionLock = useRef(createInFlight()).current;
+  /** Runs a button's action once; a failure is already shown by the action itself. */
+  const once = (key: string, action: () => Promise<unknown>) =>
+    void actionLock.run(key, action).catch(() => undefined);
   const saveNewIntakeDraft = () => {
     if (!hasIntakeDraftContent(issueBoxes)) {
       toast.error(t("Nothing to save yet"));
       return;
     }
-    saveNewDraftToMill.mutate({ boxes: issueBoxes, notify: true });
+    once("new-draft", () => saveNewDraftToMill.mutateAsync({ boxes: issueBoxes, notify: true }));
   };
   const saveUnloadDraft = (intakeId: string) =>
-    saveDraftToMill.mutate({
-      key: unloadDraftKey(intakeId),
-      data: { form: completeForm },
-      notify: true,
-    });
+    once("unload-draft", () =>
+      saveDraftToMill.mutateAsync({
+        key: unloadDraftKey(intakeId),
+        data: { form: completeForm },
+        notify: true,
+      }),
+    );
   // Keep this device's boxes in step with what any login has saved to the mill.
   const firstDraftSync = useRef(true);
   useEffect(() => {
@@ -687,24 +691,16 @@ function Intake() {
       if (!selectedSiloId) return null;
       const res = await supabase
         .from("storage_places")
-        .select("id, quantity, capacity, name")
+        .select("id, quantity, capacity, name, loading_qty_qtl")
         .eq("id", selectedSiloId)
         .maybeSingle();
-      if (res.error) {
-        console.error("selected silo query error", res.error);
-        return null;
-      }
+      if (res.error) loadedRows({ data: null, error: res.error });
       return res.data ?? null;
     },
   });
   const selectedBattiName =
     (storagePlaces ?? []).find((s: any) => s.id === completeForm.batti_id)?.name || "";
-  const plantStoragePlaces = (storagePlaces ?? []).filter(
-    (s: any) => s.type === "paddy_silo" || s.type === "godown_silos",
-  );
-  const availableGodowns = (storagePlaces ?? []).filter((s: any) =>
-    ["godown", "godown_silos"].includes(s.type),
-  );
+  const availableGodowns = (storagePlaces ?? []).filter((s: any) => isGodown(s.type));
   const { data: recent } = useQuery({
     queryKey: ["recent-intakes"],
     queryFn: async () =>
@@ -732,11 +728,7 @@ function Intake() {
           .order("created_at", { ascending: false })
           .limit(500),
       ]);
-      if (partyRes.error || intakeRes.error) {
-        console.error("truck owner query error:", partyRes.error || intakeRes.error);
-        return [];
-      }
-      return buildTruckDirectory(partyRes.data ?? [], intakeRes.data ?? []);
+      return buildTruckDirectory(loadedRows(partyRes), loadedRows(intakeRes));
     },
   });
 
@@ -794,11 +786,7 @@ function Intake() {
         .order("created_at", { ascending: false })
         .order("id", { ascending: false })
         .limit(1000);
-      if (res.error) {
-        console.error("lot suggestion query error:", res.error);
-        return [];
-      }
-      return (res.data ?? []).map((r: any) => {
+      return loadedRows(res).map((r: any) => {
         const batch = Array.isArray(r.paddy_batches) ? r.paddy_batches[0] : r.paddy_batches;
         return {
           intakeId: r.id,
@@ -937,10 +925,21 @@ function Intake() {
   const pendingPhysical = kgInputToStoredTon(pendingPhysicalKg);
   const pendingPayable = kgInputToStoredTon(pendingPayableKg);
   const unloadStarted = Boolean(pendingComplete?.unload_started_at);
-  const selectedSiloAvailableCapacity =
-    selectedSilo && selectedSilo.capacity != null
-      ? Math.max(0, Number(selectedSilo.capacity || 0) - Number(selectedSilo.quantity || 0))
-      : null;
+  // Other loads on their way into the same place keep their room; this truck's own share
+  // (reserved when a Stored Directly unload started) does not count against it.
+  const selectedSiloAvailableCapacity = selectedSilo
+    ? roomLeftForUnload({
+        capacity: selectedSilo.capacity,
+        quantity: selectedSilo.quantity,
+        arriving: selectedSilo.loading_qty_qtl,
+        own:
+          unloadStarted &&
+          pendingComplete?.paddy_batches?.storage_choice === "stored" &&
+          String(pendingComplete?.paddy_silo_id ?? "") === String(selectedSilo.id)
+            ? pendingComplete?.gross_weight_qtl
+            : 0,
+      })
+    : null;
   const cannotCompleteDueToSiloCapacity =
     // Places reserved at Start Unloading already have the room.
     !(pendingComplete?.unload_destinations?.length > 0) &&
@@ -1043,65 +1042,30 @@ function Intake() {
       }
     }
 
-    const { data: bn, error: bnErr } = await supabase.rpc("next_batch_number");
-    if (bnErr) throw bnErr;
-    const batchNumber =
-      (bn as any) &&
-      (typeof bn === "string"
-        ? bn
-        : Array.isArray(bn)
-          ? bn[0]
-          : (bn as any).next_batch_number || null);
-    if (!batchNumber) throw new Error(t("Failed to generate batch number from the database"));
-
-    const { data: batch, error: be } = await supabase
-      .from("paddy_batches")
-      .insert({
-        batch_number: batchNumber,
-        owner_type: entry.owner_type,
-        owner_party_id: entry.owner_type === "private" ? ownerPartyId : null,
-        owner_name: ownerName,
-        govt_agency_id: entry.owner_type === "government" ? entry.govt_centre_id || null : null,
-        variety: entry.variety || null,
-        net_quantity_qtl: 0,
-        remaining_qtl: 0,
-        moisture_pct: entry.moisture ? +entry.moisture : null,
-        deduction_pct: entry.deduction_pct ? +entry.deduction_pct : 0,
-        storage_choice: entry.storage_choice,
-        location: null,
-        storage_image_url: null,
-        status: entry.storage_choice === "drying" ? "drying" : "available",
-      })
-      .select()
-      .single();
-    if (be) throw be;
-    const grossKg = Number(entry.gross || 0);
-    const grossTon = kgInputToStoredTon(grossKg);
-    const intakeRow = {
-      batch_id: batch.id,
-      intake_date: entry.intake_date,
-      truck_number: entry.truck_number || null,
-      truck_owner_party_id: truckOwnerParty?.id || null,
-      truck_sheet_number:
+    // The batch and its truck are saved together by the database, or not at all.
+    const { data: issued, error: issueError } = await supabase.rpc("issue_truck_to_unload", {
+      p_owner_type: entry.owner_type,
+      p_owner_name: ownerName,
+      p_storage_choice: entry.storage_choice,
+      p_gross_weight: kgInputToStoredTon(Number(entry.gross || 0)),
+      p_owner_party_id: entry.owner_type === "private" ? ownerPartyId || null : null,
+      p_govt_agency_id: entry.owner_type === "government" ? entry.govt_centre_id || null : null,
+      p_variety: entry.variety || null,
+      p_moisture_pct: entry.moisture ? +entry.moisture : null,
+      p_deduction_pct: entry.deduction_pct ? +entry.deduction_pct : 0,
+      p_intake_date: entry.intake_date || null,
+      p_truck_number: entry.truck_number || null,
+      p_truck_owner_party_id: truckOwnerParty?.id || null,
+      p_truck_sheet_number:
         entry.owner_type === "government" ? entry.truck_sheet_number.trim() : null,
-      gross_weight_qtl: grossTon,
-      tare_weight_qtl: 0,
-      deduction_qtl: 0,
-      net_quantity_qtl: 0,
-      purchase_rate_qtl: entry.purchase_rate_qtl ? +entry.purchase_rate_qtl : null,
-      moisture_pct: entry.moisture ? +entry.moisture : null,
-      remarks: entry.remarks || null,
-    };
-    // The number shown on the box is kept; without one the database gives the next number.
-    const issueNumber = issueNumberForInsert(entry.issue_no);
-    let { error: ie } = await supabase
-      .from("paddy_intakes")
-      .insert(issueNumber ? { ...intakeRow, issue_number: issueNumber } : intakeRow);
-    if (ie && issueNumber && ie.code === "23505") {
-      ({ error: ie } = await supabase.from("paddy_intakes").insert(intakeRow));
-    }
-    if (ie) throw ie;
-    return batch;
+      p_purchase_rate: entry.purchase_rate_qtl ? +entry.purchase_rate_qtl : null,
+      p_remarks: entry.remarks || null,
+      // The number shown on the box is kept; without one the database gives the next number.
+      p_issue_number: issueNumberForInsert(entry.issue_no),
+    });
+    if (issueError) throw issueError;
+    if (!issued?.batch_number) throw new Error(t("Failed to generate batch number from the database"));
+    return issued as { id: string; batch_number: string };
   };
 
   const create = useMutation({
@@ -1115,7 +1079,7 @@ function Intake() {
           Math.max(current ?? 0, issuedNumber + 1),
         );
       }
-      qc.invalidateQueries({ refetchType: "all" });
+      qc.invalidateQueries();
       if (entry?.id && knownSavedBoxes.current.has(entry.id)) {
         saveNewDraftToMill.mutate({ boxes: issueBoxes.filter((box) => box.id !== entry.id) });
       }
@@ -1183,7 +1147,7 @@ function Intake() {
     },
     onSuccess: () => {
       toast.success(t("Unload completed and intake updated"));
-      qc.invalidateQueries({ refetchType: "all" });
+      qc.invalidateQueries();
       const finishedId: string | undefined = pendingComplete?.id;
       if (finishedId) {
         setUnloadDrafts(({ [finishedId]: _done, ...rest }) => rest);
@@ -1243,15 +1207,10 @@ function Intake() {
           p_place_ids: payload.placeIds,
           p_batti_id: payload.battiId || null,
           p_process: process,
+          // Saved in the same step, so unloading never starts without it.
+          p_lot_number: payload.lotNumber?.trim() || null,
         });
         if (started.error) throw started.error;
-        if (payload.lotNumber?.trim()) {
-          const lotUpdate = await supabase
-            .from("paddy_intakes")
-            .update({ lot_number: payload.lotNumber.trim() })
-            .eq("id", payload.intakeId);
-          if (lotUpdate.error) throw lotUpdate.error;
-        }
         const fresh = await supabase
           .from("paddy_intakes")
           .select(
@@ -1304,7 +1263,7 @@ function Intake() {
         paddy_silo_id: updatedData.paddy_silo_id || cf.paddy_silo_id,
       }));
       qc.invalidateQueries({ queryKey: ["pending-unloads"] });
-      qc.invalidateQueries({ refetchType: "all" });
+      qc.invalidateQueries();
     },
     onError: (e: any) => toast.error(e.message),
   });
@@ -1600,25 +1559,33 @@ function Intake() {
       qc.setQueryData(["pending-unloads"], (old: any) =>
         Array.isArray(old) ? old.filter((item: any) => item.id !== intakeId) : old,
       );
-      qc.invalidateQueries({ refetchType: "all" });
+      qc.invalidateQueries();
     },
     onError: (e: any) => toast.error(e.message),
   });
 
+  /** Completes the open unload once; a second tap while it is being saved does nothing. */
+  const runCompleteUnload = (plans?: GodownPlan[]) =>
+    actionLock.run("complete", () => completeUnload.mutateAsync(plans));
   const handleCompleteUnload = () => {
     if (cannotCompleteDueToSiloCapacity) {
       toast.error(t("Selected silo does not have enough available capacity for this unload"));
       return;
     }
-    if (usesLotNumber(pendingComplete) && !completeForm.lot_number.trim()) {
+    const intake = pendingComplete;
+    const godowns = intakeGodowns(intake);
+    if (usesLotNumber(intake) && !completeForm.lot_number.trim()) {
+      // Grain in a godown is kept by lot, so a godown cannot take a truck without one.
+      if (godowns.length > 0) {
+        toast.error(t("Enter the lot number for the godown"));
+        return;
+      }
       setShowLotWarningDialog(true);
       return;
     }
-    const intake = pendingComplete;
     const lot = intakeLotNumber(intake);
-    const godowns = lot ? intakeGodowns(intake) : [];
     if (godowns.length === 0) {
-      completeUnload.mutate(undefined);
+      void runCompleteUnload(undefined).catch(() => undefined);
       return;
     }
     const variety = String(intake?.paddy_batches?.variety ?? "").trim();
@@ -1680,15 +1647,20 @@ function Intake() {
             source: "Truck intake",
           };
         });
-        await completeUnload.mutateAsync(plans);
+        await runCompleteUnload(plans);
         return true;
       },
     );
   };
 
+  // Only reached for a place that does not keep grain by lot; a godown is stopped before the dialog.
   const confirmLotWarning = () => {
     setShowLotWarningDialog(false);
-    completeUnload.mutate(undefined);
+    if (intakeGodowns(pendingComplete).length > 0) {
+      toast.error(t("Enter the lot number for the godown"));
+      return;
+    }
+    void runCompleteUnload(undefined).catch(() => undefined);
   };
 
   return (
@@ -2120,9 +2092,9 @@ function Intake() {
                         type="button"
                         size="lg"
                         disabled={create.isPending}
-                        onClick={() => create.mutate(box)}
+                        onClick={() => once("issue", () => create.mutateAsync(box))}
                       >
-                        {create.isPending ? "Saving..." : "Issue to Unload"}
+                        {create.isPending ? t("Saving...") : t("Issue to Unload")}
                       </Button>
                     </div>
                   </div>
@@ -2443,7 +2415,7 @@ function Intake() {
                                       toast.error(t("Select the actual process"));
                                       return;
                                     }
-                                    startUnload.mutate({
+                                    const start = {
                                       intakeId: item.id,
                                       lotNumber: completeForm.lot_number,
                                       locationId: completeForm.start_location_id,
@@ -2454,11 +2426,12 @@ function Intake() {
                                         ? completeForm.batti_id || undefined
                                         : undefined,
                                       process: completeForm.process,
-                                    });
+                                    };
+                                    once("start", () => startUnload.mutateAsync(start));
                                   }}
                                   disabled={startUnload.isPending}
                                 >
-                                  {startUnload.isPending ? "Starting..." : "Start Unloading"}
+                                  {startUnload.isPending ? t("Starting...") : t("Start Unloading")}
                                 </Button>
                                 <Button
                                   size="sm"
@@ -2773,7 +2746,7 @@ function Intake() {
                                 onClick={handleCompleteUnload}
                                 disabled={completeUnload.isPending}
                               >
-                                {completeUnload.isPending ? "Saving..." : "Save Unload"}
+                                {completeUnload.isPending ? t("Saving...") : t("Save Unload")}
                               </Button>
                               <Button
                                 size="sm"
@@ -3047,9 +3020,10 @@ function Intake() {
             <Button
               variant="destructive"
               disabled={cancelUnload.isPending || !cancelTarget}
-              onClick={() =>
-                cancelUnload.mutate({ intakeId: cancelTarget.id, reason: cancelReason })
-              }
+              onClick={() => {
+                const cancel = { intakeId: cancelTarget.id, reason: cancelReason };
+                once("cancel", () => cancelUnload.mutateAsync(cancel));
+              }}
             >
               {cancelUnload.isPending ? t("Cancelling...") : t("Cancel Unload")}
             </Button>

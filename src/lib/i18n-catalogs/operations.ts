@@ -26,6 +26,10 @@ export const teOperations: Record<string, string> = {
   "Pending Unloads": "పెండింగ్ అన్‌లోడ్‌లు",
   "Recent Intake": "ఇటీవలి స్వీకరణ",
   "Issue to Unload": "అన్‌లోడ్‌కు జారీ చేయండి",
+  "Start Unloading": "అన్‌లోడింగ్ ప్రారంభించండి",
+  "Save Unload": "అన్‌లోడ్‌ను భద్రపరచండి",
+  "Enter the lot number for the godown": "గోడౌన్ కోసం లాట్ నంబర్ నమోదు చేయండి",
+  "Photo could not be loaded": "ఫోటో లోడ్ కాలేదు",
   "Record incoming paddy — issue to unload first, then complete intake after unloading.":
     "వచ్చిన వరిని నమోదు చేయండి — ముందుగా అన్‌లోడ్‌కు జారీ చేసి, అన్‌లోడ్ తర్వాత స్వీకరణను పూర్తి చేయండి.",
   "Truck Number": "ట్రక్ నంబర్",

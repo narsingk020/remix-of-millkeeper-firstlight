@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planUnload, settleUnload } from "@/lib/direct-to-plant";
+import { planUnload, roomLeftForUnload, settleUnload } from "@/lib/direct-to-plant";
 
 const places = [
   { id: "silo", name: "Silo 1", quantity: 40, capacity: 50 },
@@ -54,5 +54,20 @@ describe("Direct to Plant unloading into several places", () => {
       18,
     );
     expect(sent.map((share) => share.quantity)).toEqual([10, 8]);
+  });
+});
+
+describe("roomLeftForUnload", () => {
+  it("keeps the room of other loads on their way in", () => {
+    // 20 t place holding 8 t with another 5 t arriving: 7 t is left for this truck.
+    expect(roomLeftForUnload({ capacity: 20, quantity: 8, arriving: 5 })).toBe(7);
+  });
+  it("does not count this truck's own reserved share against it", () => {
+    // Of the 9 t arriving, 6 t is this truck: only the other 3 t takes room.
+    expect(roomLeftForUnload({ capacity: 20, quantity: 8, arriving: 9, own: 6 })).toBe(9);
+  });
+  it("has no limit when no capacity is set, and never goes below zero", () => {
+    expect(roomLeftForUnload({ capacity: null, quantity: 8, arriving: 5 })).toBeNull();
+    expect(roomLeftForUnload({ capacity: 10, quantity: 8, arriving: 5 })).toBe(0);
   });
 });

@@ -148,3 +148,17 @@ Checked by clicking in the preview on 25 Dec 2026: silo over-issue blocked, Silo
 - [x] Intake lists that fail to load say so.
 - Left as is: the issued quantity stays the weighed quantity (deductions and additions are kept as their own records); a godown silo takes a lot number but no product/variety plan.
 - [ ] Not clicked in the app: Stored Directly Start Unloading and the godown notes (database steps tried in a run that was undone).
+
+## Intake audit fixes, second pass (25 Dec 2026)
+
+- [x] New Paddy Intake Save Draft works (the shared mill draft was refused by the database).
+- [x] Issue to Unload saves the batch and its truck in one database step (`issue_truck_to_unload`); a truck not yet unloaded is no longer marked drying; the batch number skips numbers already used.
+- [x] A truck into a godown needs its lot number (screen and database); its godown details stay with that truck.
+- [x] Completing an unload: refused for a cancelled truck, other arriving loads keep their room and status, places locked in one order, no fixed "raw rice" default.
+- [x] Stored Directly cannot start into a machine; a Direct to Plant truck's lot number is saved with Start Unloading.
+- [x] Government trucks: paddy received and rice due follow the weighed quantity.
+- [x] Two Stored Directly trucks can share a lot number (or have none) in one place.
+- [x] Screen: double-tap locks, failed lists say so (Intake, Party Details), room check counts other arriving loads, labels translated, removed photos deleted, failed photo links say so.
+- [ ] Not clicked in the app (no account in this copy); database steps tried in a run that was undone.
+- [ ] Still open from before: a Cooker/Boiler unload's arrival record does not name the source machine; the "raw rice" default remains in `start_cooking_load`, `issue_to_mill`, `issue_mill_batch`, `start_issue_to_production` and the Production Output screen.
+- Look affected, not changed: Silos, Mill and Issue to Production steps do not themselves refuse a godown arrival with no details (their screens always send them).
