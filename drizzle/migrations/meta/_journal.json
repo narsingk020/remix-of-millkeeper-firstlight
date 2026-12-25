@@ -8,6 +8,13 @@
       "when": 1798195875078,
       "tag": "0000_silos_plant_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798199027313,
+      "tag": "0001_issue_to_production_loads",
+      "breakpoints": true
     }
   ]
 }

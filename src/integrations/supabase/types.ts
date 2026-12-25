@@ -3880,6 +3880,8 @@ export type Database = {
       }
       production_runs: {
         Row: {
+          arrived_at: string | null
+          arrived_qtl: number | null
           batch_id: string
           batti_id: string | null
           bran_qtl: number
@@ -3888,6 +3890,8 @@ export type Database = {
           created_by: string | null
           husk_qtl: number
           id: string
+          loading_place_id: string | null
+          loading_workflow_id: string | null
           notes: string | null
           paddy_issued_for_production_id: string | null
           paddy_silo_id: string | null
@@ -3900,6 +3904,8 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          arrived_at?: string | null
+          arrived_qtl?: number | null
           batch_id: string
           batti_id?: string | null
           bran_qtl?: number
@@ -3908,6 +3914,8 @@ export type Database = {
           created_by?: string | null
           husk_qtl?: number
           id?: string
+          loading_place_id?: string | null
+          loading_workflow_id?: string | null
           notes?: string | null
           paddy_issued_for_production_id?: string | null
           paddy_silo_id?: string | null
@@ -3919,6 +3927,8 @@ export type Database = {
           run_date?: string
         }
         Update: {
+          arrived_at?: string | null
+          arrived_qtl?: number | null
           batch_id?: string
           batti_id?: string | null
           bran_qtl?: number
@@ -3927,6 +3937,8 @@ export type Database = {
           created_by?: string | null
           husk_qtl?: number
           id?: string
+          loading_place_id?: string | null
+          loading_workflow_id?: string | null
           notes?: string | null
           paddy_issued_for_production_id?: string | null
           paddy_silo_id?: string | null
@@ -3962,6 +3974,13 @@ export type Database = {
           {
             foreignKeyName: "production_runs_batti_id_fkey"
             columns: ["batti_id"]
+            isOneToOne: false
+            referencedRelation: "storage_places"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "production_runs_loading_place_id_fkey"
+            columns: ["loading_place_id"]
             isOneToOne: false
             referencedRelation: "storage_places"
             referencedColumns: ["id"]
@@ -5154,6 +5173,10 @@ export type Database = {
         Args: { p_intake_id: string; p_reason?: string }
         Returns: undefined
       }
+      cancel_silo_loading: {
+        Args: { p_expected_issue_id?: string; p_place_id: string }
+        Returns: number
+      }
       cancel_unload_batch: {
         Args: { p_active_batch_id: string }
         Returns: boolean
@@ -5621,17 +5644,6 @@ export type Database = {
           _truck_number: string
         }
         Returns: string
-      }
-      record_silo_loading_start: {
-        Args: {
-          batti_id: string
-          issue_id: string
-          process_text: string
-          qty_qtl: number
-          silo_id: string
-          variety_text: string
-        }
-        Returns: undefined
       }
       release_place_loading: {
         Args: { p_place_id: string; p_qty: number }

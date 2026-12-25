@@ -7,20 +7,32 @@ import {
   type GodownPlanRow,
 } from "@/components/godown-arrival";
 import { isGodown } from "@/lib/godown-arrivals";
+import { createInFlight } from "@/lib/in-flight";
+import { loadedRows } from "@/lib/loaded-rows";
+import { fillPlan, loadsInProgress } from "@/lib/production-loads";
 import { flushTransferAdjustments } from "@/lib/transfer-adjustment-saves";
 import { processKey } from "@/lib/processes";
 import { lotsFromInventory, useMismatchGuard } from "@/components/grain-mismatch-guard";
 import { issueIncomingLots, splitIssue } from "@/lib/issue-split";
 import { useProcesses } from "@/lib/use-processes";
-import { Fragment, useState, useMemo, useEffect } from "react";
+import { Fragment, useState, useMemo, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/db";
 import { PageHeader } from "@/components/page-header";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -29,13 +41,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { StorageActivityCard } from "@/components/storage-activity-card";
 import {
   Table,
@@ -56,7 +61,6 @@ import { isPlacePicked, placePickKinds } from "@/lib/place-picks";
 import { usePlacePick } from "@/lib/use-place-picks";
 import { sortByKey, SortDirection } from "@/lib/table-utils";
 import { DirectToPlantUnloads } from "@/components/direct-to-plant-unloads";
-import { Plus, Trash2 } from "lucide-react";
 import { TableSortHeader } from "@/components/table-sort-header";
 
 export const Route = createFileRoute("/_authenticated/production")({
@@ -65,27 +69,6 @@ export const Route = createFileRoute("/_authenticated/production")({
 });
 
 type ProductionRow = { key: string; qty: string };
-
-type PendingProductionLoad = {
-  id: string;
-  key: string;
-  issueName: string;
-  process: string;
-  variety: string;
-  lot: string;
-  qty: number;
-  primarySiloId: string;
-  primarySiloName: string;
-  primaryBattiId: string;
-  primaryBattiName: string;
-  alternateSiloId?: string;
-  alternateSiloName?: string;
-  alternateBattiId?: string;
-  alternateBattiName?: string;
-  createdAt: string;
-};
-
-const PENDING_LOADS_KEY = "production-pending-loads";
 
 function normalizeProcess(value: any) {
   return processKey(value);
@@ -100,36 +83,24 @@ function makeIssueGroupKey(issueName: string, process: string) {
   return `${normalizeIssueName(issueName).toLowerCase()}||${normalizeProcess(process)}`;
 }
 
-function toTonFromQtl(value: number | string | null | undefined) {
-  const v = Number(value ?? 0);
-  return Number.isFinite(v) ? v : 0;
-}
-
-function toQtlFromTon(value: number | string | null | undefined) {
-  const v = Number(value ?? 0);
-  return Number.isFinite(v) ? v : 0;
-}
-
 function Production() {
   const { t } = useLanguage();
   const qc = useQueryClient();
   const [runDate, setRunDate] = useState(new Date().toISOString().slice(0, 10));
   const [productionRows, setProductionRows] = useState<ProductionRow[]>([]);
-  const [selectedInputBatchKey, setSelectedInputBatchKey] = useState("");
   const [selectedBatti, setSelectedBatti] = useState("");
   const [selectedPaddySilo, setSelectedPaddySilo] = useState("");
   const [selectedPaddySiloIds, setSelectedPaddySiloIds] = useState<string[]>([]);
-  const [showAlternateAllocation, setShowAlternateAllocation] = useState(false);
-  const [selectedAlternateBatti, setSelectedAlternateBatti] = useState("");
-  const [selectedAlternatePaddySilo, setSelectedAlternatePaddySilo] = useState("");
   const [issuedDialogOpen, setIssuedDialogOpen] = useState(false);
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false);
   // A heads-up when the silo already holds different grain. Never a block.
   const mismatchGuard = useMismatchGuard();
-  const [editingIssuedId, setEditingIssuedId] = useState<string | null>(null);
-  const [editIssuedQty, setEditIssuedQty] = useState("");
-  const [editIssueName, setEditIssueName] = useState("");
-  const [editLotNumber, setEditLotNumber] = useState("");
+  // Taken the moment a button is tapped, so a fast second tap never starts the same step again.
+  const inFlight = useRef(createInFlight());
+  const [busyLoad, setBusyLoad] = useState<{ place: string; step: "complete" | "cancel" } | null>(
+    null,
+  );
+  const [loadToCancel, setLoadToCancel] = useState<any>(null);
   useProcesses();
 
   const [siloViewMode, setSiloViewMode] = useState<"graphics" | "boxes">("graphics");
@@ -225,7 +196,7 @@ function Production() {
   const { data: issuedPaddy } = useQuery({
     queryKey: ["paddy-issued"],
     queryFn: async () => {
-      const { data } = await supabase
+      const result = await supabase
         .from("paddy_issued_for_production")
         .select(
           "*, process, paddy_batches(batch_number, owner_name, owner_type, variety, paddy_intakes(id, lot_number)), production_runs!paddy_issued_for_production_id(paddy_silo_id, paddy_used_qtl, created_at)",
@@ -233,7 +204,7 @@ function Production() {
         .not("issue_name", "ilike", "MILL BATCH %")
         .eq("auto_issued", false)
         .order("issued_date", { ascending: false });
-      return data ?? [];
+      return loadedRows(result, "production");
     },
   });
 
@@ -241,7 +212,7 @@ function Production() {
   const { data: issueAdjustments } = useQuery({
     queryKey: ["transfer-adjustments", "issue_to_production", "applied"],
     queryFn: async () => {
-      const { data, error } = await supabase
+      const result = await supabase
         .from("transfer_adjustments")
         .select(
           "id, workflow_id, destination_place_id, direction, reason, quantity, base_quantity, received_quantity",
@@ -251,19 +222,17 @@ function Production() {
         .order("created_at", { ascending: false })
         .order("id")
         .limit(1000);
-      if (error) throw error;
-      const rows = (data ?? []) as any[];
+      const rows = loadedRows(result, "production");
       const placeIds = Array.from(
         new Set(rows.map((row) => String(row.destination_place_id)).filter(Boolean)),
       );
       const names = new Map<string, string>();
       if (placeIds.length > 0) {
-        const { data: places } = await supabase
-          .from("storage_places")
-          .select("id, name")
-          .in("id", placeIds);
-        for (const place of (places ?? []) as any[])
-          names.set(String(place.id), String(place.name));
+        const places = loadedRows(
+          await supabase.from("storage_places").select("id, name").in("id", placeIds),
+          "production",
+        );
+        for (const place of places) names.set(String(place.id), String(place.name));
       }
       const byIssue = new Map<string, any[]>();
       for (const row of rows) {
@@ -295,8 +264,10 @@ function Production() {
   const { data: battis } = useQuery({
     queryKey: ["storage-battis"],
     queryFn: async () =>
-      (await supabase.from("storage_places").select("id, name").eq("type", "batti").order("name"))
-        .data ?? [],
+      loadedRows(
+        await supabase.from("storage_places").select("id, name").eq("type", "batti").order("name"),
+        "production",
+      ),
   });
 
   const uniqueBattis = useMemo(() => {
@@ -341,11 +312,18 @@ function Production() {
           "id, name, type, quantity, capacity, activity_status, loading_started_at, loaded_at, loading_issue_id, loading_qty_qtl, loading_batti_id, loading_process, loading_variety, drying_status, drying_qty, unloading_qty, drying_started_at, drying_completed_at",
         )
         .in("type", loadingKinds)
-        .eq("activity_status", "loading")
         .not("loading_issue_id", "is", null)
         .order("loading_started_at", { ascending: false });
       if (error) throw new Error(error.message);
-      return data ?? [];
+      // What each issue sent is read from its own records: the place's total also counts
+      // other loads on their way in.
+      const { data: sent, error: sentError } = await supabase
+        .from("production_runs")
+        .select("loading_place_id, paddy_used_qtl")
+        .not("loading_place_id", "is", null)
+        .is("arrived_at", null);
+      if (sentError) throw new Error(sentError.message);
+      return loadsInProgress(data ?? [], sent ?? []);
     },
   });
 
@@ -383,13 +361,13 @@ function Production() {
         new Set((loadingSilos ?? []).map((s: any) => s.loading_issue_id).filter(Boolean)),
       );
       if (ids.length === 0) return [];
-      const { data } = await supabase
+      const result = await supabase
         .from("paddy_issued_for_production")
         .select(
           "id, issue_name, batch_id, issued_qty, issued_at, process, paddy_batches(batch_number, variety)",
         )
         .in("id", ids as any[]);
-      return data ?? [];
+      return loadedRows(result, "production");
     },
     enabled: Boolean(loadingSilos && loadingSilos.length > 0),
   });
@@ -410,7 +388,7 @@ function Production() {
         totalQtyQtl: 0,
       };
       existing.allocations.push(s);
-      existing.totalQtyQtl = Number(existing.totalQtyQtl || 0) + Number(s.loading_qty_qtl || 0);
+      existing.totalQtyQtl = Number(existing.totalQtyQtl || 0) + s.sent_qty;
       map.set(id, existing);
     });
     return Array.from(map.values()).map((g: any) => ({
@@ -422,13 +400,13 @@ function Production() {
   const { data: dryingEvents } = useQuery({
     queryKey: ["production-drying-events"],
     queryFn: async () => {
-      const { data } = await supabase
+      const result = await supabase
         .from("drying_events")
         .select(
           "id, qty, status, dryer_id, paddy_silo_id, unload_silo_id, created_at, unloaded_at, issued_group_key, process, variety, process_done, rice_stage, plant_batch_id, dried_plant_batch_id, cooked_plant_batch_id, paddy_issued_for_production_id, paddy_issued_for_production!drying_events_paddy_issued_for_production_id_fkey(issue_name, process, paddy_batches(batch_number, owner_name, owner_type, variety, paddy_intakes(lot_number)))",
         )
         .order("created_at", { ascending: false });
-      return data ?? [];
+      return loadedRows(result, "production");
     },
   });
 
@@ -493,24 +471,15 @@ function Production() {
   const { data: runs } = useQuery({
     queryKey: ["recent-runs"],
     queryFn: async () =>
-      (
+      loadedRows(
         await supabase
           .from("production_runs")
           .select("*, paddy_batches(batch_number, owner_name, paddy_intakes(lot_number)), batti_id")
           .order("created_at", { ascending: false })
-          .limit(10)
-      ).data ?? [],
+          .limit(10),
+        "production",
+      ),
   });
-
-  useEffect(() => {
-    setSelectedAlternatePaddySilo("");
-  }, [selectedPaddySilo]);
-
-  useEffect(() => {
-    if (selectedAlternateBatti === selectedBatti) {
-      setSelectedAlternateBatti("");
-    }
-  }, [selectedAlternateBatti, selectedBatti]);
 
   const battiById = useMemo(
     () => new Map<string, string>((uniqueBattis ?? []).map((b: any) => [b.id, b.name])),
@@ -542,35 +511,13 @@ function Production() {
       .filter(Boolean);
   }, [paddySiloProcessById, selectedPaddySilo]);
 
-  const selectedAlternateBattiRow = useMemo(
-    () => (uniqueBattis ?? []).find((b: any) => b.id === selectedAlternateBatti) ?? null,
-    [selectedAlternateBatti, uniqueBattis],
-  );
-
-  const selectedAlternatePaddySiloRow = useMemo(
-    () => (uniquePaddySilos ?? []).find((s: any) => s.id === selectedAlternatePaddySilo) ?? null,
-    [selectedAlternatePaddySilo, uniquePaddySilos],
-  );
-
-  const selectedProductionRow = productionRows[0] ?? null;
   const totalIssueQty = useMemo(
     () => productionRows.reduce((sum, row) => sum + (Number(row.qty) || 0), 0),
     [productionRows],
   );
 
-  const getAvailableCapacity = (silo: any) => {
-    if (!silo || silo.capacity == null) return null;
-    const actualQty = Number(silo.quantity || 0);
-    const pendingQty =
-      String(silo.activity_status ?? "")
-        .trim()
-        .toLowerCase() === "loading"
-        ? Number(silo.loading_qty_qtl || 0)
-        : 0;
-    return Math.max(0, Number(silo.capacity || 0) - actualQty - pendingQty);
-  };
-
-  const selectedPaddySiloAvailable = getAvailableCapacity(selectedPaddySiloRow);
+  // Room left counts every load already on its way in, the same as the database.
+  const selectedPaddySiloAvailable = roomLeft(selectedPaddySiloRow);
   const selectedPaddySiloHasCapacity = selectedPaddySiloRow?.capacity != null;
   const selectedPaddySiloRows = useMemo(
     () =>
@@ -579,60 +526,14 @@ function Production() {
         .filter(Boolean),
     [selectedPaddySiloIds, uniquePaddySilos],
   );
-  const selectedPaddySiloAllocationPlan = useMemo(() => {
-    let remainingTon = Number(totalIssueQty || 0);
-    const plan: Array<{ id: string; name: string; requestedTon: number; availableTon: number }> =
-      [];
-
-    selectedPaddySiloIds.forEach((id) => {
-      const row = (uniquePaddySilos ?? []).find((s: any) => String(s.id) === String(id));
-      if (!row) return;
-      const pendingQty =
-        String(row.activity_status ?? "")
-          .trim()
-          .toLowerCase() === "loading"
-          ? Number(row.loading_qty_qtl || 0)
-          : 0;
-      const availableTon = Math.max(
-        0,
-        Number(row.capacity ?? 0) - Number(row.quantity ?? 0) - pendingQty,
-      );
-      const requestedTon = Math.min(remainingTon, availableTon);
-      if (requestedTon > 0) {
-        plan.push({
-          id: String(row.id),
-          name: String(row.name || "Silo"),
-          requestedTon,
-          availableTon,
-        });
-      }
-      remainingTon = Math.max(0, remainingTon - requestedTon);
-      if (remainingTon <= 0) return;
-    });
-
-    return plan;
-  }, [selectedPaddySiloIds, totalIssueQty, uniquePaddySilos]);
+  const selectedPaddySiloAllocationPlan = useMemo(
+    () => fillPlan(selectedPaddySiloRows, totalIssueQty),
+    [selectedPaddySiloRows, totalIssueQty],
+  );
   const totalSelectedPaddySiloAvailable = useMemo(
-    () =>
-      selectedPaddySiloRows.reduce((sum, row: any) => {
-        const pendingQty =
-          String(row.activity_status ?? "")
-            .trim()
-            .toLowerCase() === "loading"
-            ? Number(row.loading_qty_qtl || 0)
-            : 0;
-        return (
-          sum + Math.max(0, Number(row.capacity ?? 0) - Number(row.quantity ?? 0) - pendingQty)
-        );
-      }, 0),
+    () => selectedPaddySiloRows.reduce((sum, row: any) => sum + (roomLeft(row) ?? 0), 0),
     [selectedPaddySiloRows],
   );
-  const selectedAlternatePaddySiloAvailable = getAvailableCapacity(selectedAlternatePaddySiloRow);
-  const selectedAlternatePaddySiloHasCapacity = selectedAlternatePaddySiloRow?.capacity != null;
-  const needsAlternatePaddySilo =
-    selectedPaddySiloHasCapacity &&
-    selectedPaddySiloAvailable != null &&
-    totalIssueQty > selectedPaddySiloAvailable;
 
   // Filter issued paddy with remaining quantity
   const getIssuedLot = (ip: any) => {
@@ -699,7 +600,6 @@ function Production() {
     () => sortByKey(issuedRowsWithLot, { key: issuedSortKey, direction: issuedSortDirection }),
     [issuedRowsWithLot, issuedSortKey, issuedSortDirection],
   );
-  const editingIssue = issuedRowsWithLot.find((ip: any) => ip.id === editingIssuedId) ?? null;
   const runsWithLot = useMemo(
     () =>
       (runs ?? []).map((r: any) => ({
@@ -775,13 +675,13 @@ function Production() {
       // Validate all rows first
       if (validRows.length !== 1) throw new Error(t("Select exactly one input batch to issue."));
       const totalIssueQtyTon = validRows.reduce((sum, row) => sum + (Number(row.qty) || 0), 0);
-      const totalIssueQtyQtl = toQtlFromTon(totalIssueQtyTon);
+      const totalIssueQtyQtl = totalIssueQtyTon;
       for (const row of validRows) {
         const qtyTon = Number(row.qty) || 0;
         if (!qtyTon || qtyTon <= 0) throw new Error(t("All quantities must be positive"));
         const group = displayedIssuedItems.find((item: any) => item.key === row.key);
         if (!group) throw new Error(t("Input batch not found"));
-        if (qtyTon > toTonFromQtl(group.remaining))
+        if (qtyTon > group.remaining)
           throw new Error(
             t("Cannot use more than {quantity} ton remaining", { quantity: ton(group.remaining) }),
           );
@@ -790,16 +690,16 @@ function Production() {
       // Process each row while respecting the selected silo fill order.
       const plannedPaddySiloAllocations = selectedPaddySiloAllocationPlan.map((allocation) => ({
         ...allocation,
-        qtyQtl: toQtlFromTon(allocation.requestedTon),
+        qtyQtl: allocation.requestedTon,
       }));
 
       const shares: Array<{ issue_id: string; place_id: string; quantity: number }> = [];
       for (const row of validRows) {
         const qtyTon = Number(row.qty) || 0;
-        const qtyQtl = toQtlFromTon(qtyTon);
+        const qtyQtl = qtyTon;
         const group = displayedIssuedItems.find((item: any) => item.key === row.key);
         if (!group) throw new Error(t("Input batch not found"));
-        if (qtyTon > toTonFromQtl(group.remaining))
+        if (qtyTon > group.remaining)
           throw new Error(
             t("Cannot use more than {quantity} ton remaining", { quantity: ton(group.remaining) }),
           );
@@ -839,21 +739,12 @@ function Production() {
       toast.success(t("Paddy usage recorded"));
       godownArrivals.clear();
       godownArrivals.refresh();
-      qc.invalidateQueries({ queryKey: ["issue-place-locks"] });
-      qc.invalidateQueries({ queryKey: ["paddy-issued"] });
-      qc.invalidateQueries({ queryKey: ["recent-runs"] });
-      qc.invalidateQueries({ queryKey: ["storage-paddy-silos"] });
-      qc.invalidateQueries({ queryKey: ["storage-paddy-silo-varieties"] });
-      qc.invalidateQueries({ queryKey: ["storage-paddy-silos-issue"] });
-      qc.invalidateQueries({ queryKey: ["storage-places"] });
-      qc.invalidateQueries({ queryKey: ["storage-places-mill"] });
-      qc.invalidateQueries({ queryKey: ["silos-storage-places"] });
       setProductionRows([]);
       setSelectedBatti("");
-      qc.invalidateQueries({ refetchType: "all" });
+      // Plant, Silos and Sales read the same places from their own lists.
+      void qc.invalidateQueries();
       setSelectedPaddySiloIds([]);
       setSelectedPaddySilo("");
-      setSelectedAlternatePaddySilo("");
     },
   });
 
@@ -920,63 +811,13 @@ function Production() {
     [selectedPaddySiloAllocationPlan, uniquePaddySilos, selectedProductionVariety],
   );
 
-  const selectedAlternatePaddySiloVarieties = useMemo(() => {
-    const raw = paddySiloVarietyById.get(String(selectedAlternatePaddySilo)) ?? "";
-    return raw
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-  }, [paddySiloVarietyById, selectedAlternatePaddySilo]);
-
-  const selectedAlternatePaddySiloProcesses = useMemo(() => {
-    const raw = paddySiloProcessById.get(String(selectedAlternatePaddySilo)) ?? "";
-    return raw
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean);
-  }, [paddySiloProcessById, selectedAlternatePaddySilo]);
-
-  const primarySiloHasHoldingBatch = Number(selectedPaddySiloRow?.quantity || 0) > 0;
-  const alternateSiloHasHoldingBatch = Number(selectedAlternatePaddySiloRow?.quantity || 0) > 0;
-
-  const primaryVarietyMismatch = Boolean(
-    primarySiloHasHoldingBatch &&
-    selectedProductionVariety &&
-    selectedPaddySiloVarieties.length > 0 &&
-    !selectedPaddySiloVarieties.includes(selectedProductionVariety),
-  );
-  const primaryProcessMismatch = Boolean(
-    primarySiloHasHoldingBatch &&
-    selectedProductionProcess &&
-    selectedPaddySiloProcesses.length > 0 &&
-    !selectedPaddySiloProcesses.includes(selectedProductionProcess),
-  );
-  const primarySiloMismatch = primaryVarietyMismatch || primaryProcessMismatch;
-
-  const alternateVarietyMismatch = Boolean(
-    alternateSiloHasHoldingBatch &&
-    selectedAlternatePaddySilo &&
-    selectedProductionVariety &&
-    selectedAlternatePaddySiloVarieties.length > 0 &&
-    !selectedAlternatePaddySiloVarieties.includes(selectedProductionVariety),
-  );
-  const alternateProcessMismatch = Boolean(
-    alternateSiloHasHoldingBatch &&
-    selectedAlternatePaddySilo &&
-    selectedProductionProcess &&
-    selectedAlternatePaddySiloProcesses.length > 0 &&
-    !selectedAlternatePaddySiloProcesses.includes(selectedProductionProcess),
-  );
-  const alternateSiloMismatch = alternateVarietyMismatch || alternateProcessMismatch;
-
-  const hasSiloMismatch = primarySiloMismatch || alternateSiloMismatch;
   const hasValidProductionRows = productionRows.some((row) => Boolean(row.key && row.qty));
   // A row asking for more than its input batch has left cannot be issued.
   const overIssuedKeys = new Set(
     productionRows
       .filter((row) => {
         const group = displayedIssuedItems.find((item: any) => item.key === row.key);
-        return group && Number(row.qty) > toTonFromQtl(group.remaining) + 0.0005;
+        return group && Number(row.qty) > group.remaining + 0.0005;
       })
       .map((row) => row.key),
   );
@@ -987,127 +828,41 @@ function Production() {
     !hasValidProductionRows ||
     overIssuedKeys.size > 0;
 
-  const updateIssuedBatch = useMutation({
-    mutationFn: async ({
-      issue,
-      newQty,
-      newName,
-      newLot,
-    }: {
-      issue: any;
-      newQty: number;
-      newName: string;
-      newLot: string;
-    }) => {
-      if (!Number.isFinite(newQty) || newQty <= 0)
-        throw new Error(t("Issued quantity must be a positive number"));
-      if (Number(issue.used_qty || 0) > 0)
-        throw new Error(t("Cannot edit an issued batch after production has started"));
-
-      const oldIssuedQty = Number(issue.issued_qty || 0);
-      if (newQty !== oldIssuedQty) {
-        const batchResult = await supabase
-          .from("paddy_batches")
-          .select("id, remaining_qtl, status")
-          .eq("id", issue.batch_id)
-          .maybeSingle();
-        if (batchResult.error) throw batchResult.error;
-        const batch = batchResult.data;
-        if (!batch) throw new Error(t("Source batch not found"));
-
-        const currentRemaining = Number(batch.remaining_qtl || 0);
-        const newRemaining = currentRemaining + oldIssuedQty - newQty;
-        if (newRemaining < 0)
-          throw new Error(t("Issued quantity cannot exceed available batch quantity"));
-
-        const updateBatchPayload: any = { remaining_qtl: newRemaining };
-        if (batch.status === "in_production" && newRemaining > 0) {
-          updateBatchPayload.status = "available";
+  /** Lands or calls off one load. Entries typed on the card are saved before it lands. */
+  const finishLoad = (place: any, step: "complete" | "cancel") =>
+    inFlight.current.run("finish-load", async () => {
+      setBusyLoad({ place: String(place.id), step });
+      try {
+        if (step === "complete") {
+          await flushTransferAdjustments();
+          const { error } = await supabase.rpc("complete_silo_loading", {
+            silo_id: place.id,
+            expected_issue_id: place.loading_issue_id,
+          });
+          if (error) throw error;
+          toast.success(t("Marked as holding"));
+        } else {
+          // Nothing typed for this load may be saved after it is gone.
+          await flushTransferAdjustments().catch(() => undefined);
+          const { error } = await supabase.rpc("cancel_silo_loading", {
+            p_place_id: place.id,
+            p_expected_issue_id: place.loading_issue_id,
+          });
+          if (error) throw error;
+          toast.success(t("Load cancelled. The paddy is back on its input batch."));
         }
-
-        const { error: updateBatchError } = await supabase
-          .from("paddy_batches")
-          .update(updateBatchPayload)
-          .eq("id", batch.id);
-        if (updateBatchError) throw updateBatchError;
+        godownArrivals.refresh();
+      } catch (error: any) {
+        toast.error(
+          error?.message ||
+            t(step === "complete" ? "Failed to complete loading" : "Could not cancel this load"),
+        );
+      } finally {
+        // Plant, Silos and Sales read the same places from their own lists.
+        void qc.invalidateQueries();
+        setBusyLoad(null);
       }
-
-      const updatePayload: any = {
-        issued_qty: newQty,
-        issue_name: newName,
-        issued_at: new Date().toISOString(),
-      };
-
-      const { error: updateIssuedError } = await supabase
-        .from("paddy_issued_for_production")
-        .update(updatePayload)
-        .eq("id", issue.id);
-      if (updateIssuedError) throw updateIssuedError;
-
-      const intakeRecords = Array.isArray(issue.paddy_batches?.paddy_intakes)
-        ? issue.paddy_batches.paddy_intakes
-        : issue.paddy_batches?.paddy_intakes
-          ? [issue.paddy_batches.paddy_intakes]
-          : [];
-      const targetIntake = intakeRecords[0];
-      if (targetIntake && targetIntake.id) {
-        const { error: updateLotError } = await supabase
-          .from("paddy_intakes")
-          .update({
-            lot_number: (newLot || "").trim() || null,
-          })
-          .eq("id", targetIntake.id);
-        if (updateLotError) throw updateLotError;
-      }
-    },
-    onSuccess: () => {
-      toast.success(t("Issued batch updated"));
-      qc.invalidateQueries({ queryKey: ["paddy-issued"] });
-      setEditingIssuedId(null);
-    },
-    onError: (e: any) => toast.error(e.message),
-  });
-
-  const deleteIssuedBatch = useMutation({
-    mutationFn: async (issue: any) => {
-      if (Number(issue.used_qty || 0) > 0)
-        throw new Error(t("Cannot delete an issued batch after production has started"));
-
-      const batchResult = await supabase
-        .from("paddy_batches")
-        .select("id, remaining_qtl, status")
-        .eq("id", issue.batch_id)
-        .maybeSingle();
-      if (batchResult.error) throw batchResult.error;
-      const batch = batchResult.data;
-      if (!batch) throw new Error(t("Source batch not found"));
-
-      const currentRemaining = Number(batch.remaining_qtl || 0);
-      const newRemaining = currentRemaining + Number(issue.issued_qty || 0);
-      const updateBatchPayload: any = { remaining_qtl: newRemaining };
-      if (batch.status === "in_production" && newRemaining > 0) {
-        updateBatchPayload.status = "available";
-      }
-
-      const { error: updateBatchError } = await supabase
-        .from("paddy_batches")
-        .update(updateBatchPayload)
-        .eq("id", batch.id);
-      if (updateBatchError) throw updateBatchError;
-
-      const { error: deleteError } = await supabase
-        .from("paddy_issued_for_production")
-        .delete()
-        .eq("id", issue.id);
-      if (deleteError) throw deleteError;
-    },
-    onSuccess: () => {
-      toast.success(t("Issued batch deleted"));
-      qc.invalidateQueries({ queryKey: ["paddy-issued"] });
-      setEditingIssuedId(null);
-    },
-    onError: (e: any) => toast.error(e.message),
-  });
+    });
 
   return (
     <div className="max-w-7xl mx-auto">
@@ -1158,7 +913,7 @@ function Production() {
                           variant="secondary"
                           className="bg-emerald/10 text-emerald-900 border-emerald-200"
                         >
-                          {ip.paddy_batches?.variety || "Unknown"}
+                          {ip.paddy_batches?.variety || t("Unknown")}
                         </Badge>
                       </TableCell>
                       <TableCell className="text-sm font-mono">{getIssuedLot(ip) || "—"}</TableCell>
@@ -1254,7 +1009,7 @@ function Production() {
                                 variant="secondary"
                                 className="bg-emerald-100 text-emerald-900 border-emerald-200 ring-1 ring-emerald-100"
                               >
-                                {t("Variety:")} {group.variety || "Unknown"}
+                                {t("Variety:")} {group.variety || t("Unknown")}
                               </Badge>
                             </div>
                             <div className="mt-3 text-sm text-muted-foreground">
@@ -1271,20 +1026,18 @@ function Production() {
                                 selectedProductionKey && selectedProductionKey !== group.key,
                               )}
                               onFocus={() => {
-                                setSelectedInputBatchKey(group.key);
                                 setProductionRows([
                                   { key: group.key, qty: existingRow?.qty ?? "" },
                                 ]);
                               }}
                               onChange={(e) => {
                                 const qty = e.target.value;
-                                setSelectedInputBatchKey(group.key);
                                 setProductionRows([{ key: group.key, qty }]);
                               }}
-                              max={toTonFromQtl(remaining)}
+                              max={remaining}
                               placeholder={
                                 selectedProductionKey && selectedProductionKey !== group.key
-                                  ? "Select this batch to change qty"
+                                  ? t("Select this batch to change qty")
                                   : undefined
                               }
                               className="h-9 text-sm"
@@ -1302,7 +1055,6 @@ function Production() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => {
-                                  setSelectedInputBatchKey(group.key);
                                   setProductionRows([
                                     { key: group.key, qty: existingRow?.qty ?? "" },
                                   ]);
@@ -1389,15 +1141,14 @@ function Production() {
                       const allocation = selectedPaddySiloAllocationPlan.find(
                         (item) => item.id === String(id),
                       );
-                      const fillLabel = allocation ? ` ${ton(allocation.requestedTon)}` : "";
                       return (
                         <Badge
                           key={id}
                           variant="secondary"
                           className="bg-sky-100 text-sky-900 border-sky-200"
                         >
-                          {index + 1}. {row?.name || "Silo"} {t("- will be filled with:")}{" "}
-                          {allocation ? ton(allocation.requestedTon) : "0 ton"}
+                          {index + 1}. {row?.name || t("Silo")} {t("- will be filled with:")}{" "}
+                          {ton(allocation?.requestedTon ?? 0)}
                         </Badge>
                       );
                     })}
@@ -1453,7 +1204,7 @@ function Production() {
                             <div className="text-[10px] text-muted-foreground">{t("Batti")}</div>
                           </div>
                           <div className="text-[10px] text-muted-foreground">
-                            {isSelected ? "Selected" : ""}
+                            {isSelected ? t("Selected") : ""}
                           </div>
                         </div>
                       </Card>
@@ -1467,7 +1218,7 @@ function Production() {
           </div>
 
           <Button type="submit" size="lg" className="w-full" disabled={isProductionDisabled}>
-            {recordProduction.isPending ? "Issuing..." : "Issue to Production"}
+            {recordProduction.isPending ? t("Issuing…") : t("Issue to Production")}
           </Button>
         </form>
       </Card>
@@ -1525,7 +1276,7 @@ function Production() {
                   {t("Quantity to issue")}
                 </div>
                 <div className="mt-1 font-semibold text-[12px]">
-                  {ton(toQtlFromTon(Number(selectedProductionQty) || 0))}
+                  {ton(Number(selectedProductionQty) || 0)}
                 </div>
               </div>
               <div className="rounded-2xl border border-border bg-slate-50 p-2 space-y-2 text-[10px] leading-snug">
@@ -1536,7 +1287,7 @@ function Production() {
                   <div className="mt-1 font-semibold text-[12px]">
                     {paddySiloById.get(selectedPaddySilo) || "—"}
                     {selectedPaddySiloAllocationPlan[0]
-                      ? ` - will be filled with: ${ton(selectedPaddySiloAllocationPlan[0].requestedTon)}`
+                      ? ` ${t("- will be filled with:")} ${ton(selectedPaddySiloAllocationPlan[0].requestedTon)}`
                       : ""}
                   </div>
                   <div className="text-muted-foreground text-[10px]">
@@ -1569,26 +1320,12 @@ function Production() {
                       {t("Current silo qty")}
                     </div>
                     <div className="mt-1 font-medium text-[11px]">
-                      {ton(toQtlFromTon(Number(selectedPaddySiloRow?.quantity || 0)))}
+                      {ton(Number(selectedPaddySiloRow?.quantity || 0))}
                     </div>
                   </div>
                 </div>
               </div>
             </div>
-            {showAlternateAllocation && selectedAlternatePaddySilo ? (
-              <div className="rounded-2xl border border-border bg-slate-50 p-3">
-                <div className="text-xs uppercase tracking-wide text-muted-foreground">
-                  {t("Alternate allocation")}
-                </div>
-                <div className="mt-1 font-semibold">
-                  {paddySiloById.get(selectedAlternatePaddySilo) || "—"}
-                </div>
-                <div className="text-muted-foreground">
-                  {t("Batti:")}{" "}
-                  {battiById.get(selectedAlternateBatti) || battiById.get(selectedBatti) || "—"}
-                </div>
-              </div>
-            ) : null}
           </div>
 
           <DialogFooter>
@@ -1598,20 +1335,12 @@ function Production() {
             <Button
               onClick={() => {
                 setConfirmDialogOpen(false);
-                const targetSiloIds = Array.from(
-                  new Set(
-                    [
-                      ...selectedPaddySiloIds,
-                      showAlternateAllocation ? selectedAlternatePaddySilo : "",
-                    ].filter(Boolean),
-                  ),
-                );
                 void mismatchGuard.run(
                   godownArrivals.guard(
                     {
                       movement: "Issue to paddy silo",
                       incoming: issueIncomingLots(selectedProductionGroup),
-                      destinations: targetSiloIds.map((id) => ({
+                      destinations: selectedPaddySiloIds.map((id) => ({
                         id,
                         name: String(paddySiloById.get(id) || "Paddy silo"),
                         inside: lotsFromInventory(paddySiloInventoryById.get(String(id)) ?? []),
@@ -1620,24 +1349,55 @@ function Production() {
                     issueGodownEntries,
                   ),
                   () =>
-                    recordProduction.mutateAsync(
-                      godownArrivals.plans(
-                        issueGodownEntries,
-                        "Issue to Production",
-                        selectedProductionGroup?.items?.[0]?.batch_id ?? null,
+                    inFlight.current.run("issue", () =>
+                      recordProduction.mutateAsync(
+                        godownArrivals.plans(
+                          issueGodownEntries,
+                          "Issue to Production",
+                          selectedProductionGroup?.items?.[0]?.batch_id ?? null,
+                        ),
                       ),
                     ),
                 );
               }}
               disabled={recordProduction.isPending}
             >
-              {recordProduction.isPending ? "Issuing..." : "Confirm issue"}
+              {recordProduction.isPending ? t("Issuing…") : t("Confirm issue")}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {mismatchGuard.dialog}
+
+      <AlertDialog
+        open={loadToCancel !== null}
+        onOpenChange={(open) => {
+          if (!open) setLoadToCancel(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("Cancel this load?")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("{quantity} will not go into {place}. It goes back to the input batch.", {
+                quantity: ton(loadToCancel?.sent_qty ?? 0),
+                place: String(loadToCancel?.name ?? ""),
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("Keep loading")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (loadToCancel) void finishLoad(loadToCancel, "cancel");
+              }}
+            >
+              {t("Cancel load")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Loading activities (Paddy Silos) */}
       <Card className="p-6 mb-6">
@@ -1699,8 +1459,7 @@ function Production() {
                               ? Math.min(
                                   100,
                                   Math.round(
-                                    ((Number(s.quantity || 0) + Number(s.loading_qty_qtl || 0)) /
-                                      Number(s.capacity)) *
+                                    ((Number(s.quantity || 0) + s.sent_qty) / Number(s.capacity)) *
                                       100,
                                   ),
                                 )
@@ -1711,11 +1470,10 @@ function Production() {
                         <div className="min-w-0 flex-1">
                           <div className="flex justify-between items-start">
                             <div className="font-mono text-sm">{s.name}</div>
-                            <div className="text-sm font-mono">{ton(s.loading_qty_qtl || 0)}</div>
+                            <div className="text-sm font-mono">{ton(s.sent_qty)}</div>
                           </div>
                           <div className="text-xs text-muted-foreground mt-1">
-                            {t("Status:")} {(s.activity_status || "—").toUpperCase()}{" "}
-                            {s.loading_qty_qtl ? `(${ton(s.loading_qty_qtl)})` : ""}
+                            {t("Status:")} {(s.activity_status || "—").toUpperCase()}
                           </div>
                           <div className="text-xs text-muted-foreground mt-1">
                             {t("Started:")}{" "}
@@ -1725,61 +1483,25 @@ function Production() {
                             {t("Loaded:")} {s.loaded_at ? fmtDate(new Date(s.loaded_at)) : "—"}
                           </div>
                           <div className="mt-3 flex gap-2">
-                            {s.activity_status === "loading" ? (
-                              <Button
-                                size="sm"
-                                onClick={async () => {
-                                  try {
-                                    await flushTransferAdjustments();
-                                    const { error: loadingError } = await supabase.rpc(
-                                      "complete_silo_loading",
-                                      { silo_id: s.id, expected_issue_id: s.loading_issue_id },
-                                    );
-                                    if (loadingError) throw loadingError;
-                                    toast.success(t("Marked as holding"));
-                                    // The load now sits in that place: Plant, Silos and Sales read it from their own lists.
-                                    qc.invalidateQueries({ refetchType: "all" });
-                                    qc.invalidateQueries({
-                                      queryKey: ["paddy-silo-loading"],
-                                      refetchType: "all",
-                                    });
-                                    qc.invalidateQueries({ queryKey: ["transfer-adjustments"] });
-                                    qc.invalidateQueries({
-                                      queryKey: ["storage-paddy-silos"],
-                                      refetchType: "all",
-                                    });
-                                    qc.invalidateQueries({
-                                      queryKey: ["storage-paddy-silos-issue"],
-                                      refetchType: "all",
-                                    });
-                                    qc.invalidateQueries({
-                                      queryKey: ["storage-places"],
-                                      refetchType: "all",
-                                    });
-                                    qc.invalidateQueries({
-                                      queryKey: ["silos-storage-places"],
-                                      refetchType: "all",
-                                    });
-                                    qc.invalidateQueries({
-                                      queryKey: ["storage-places-mill"],
-                                      refetchType: "all",
-                                    });
-                                    qc.invalidateQueries({
-                                      queryKey: [
-                                        "paddy-issued-loading-issues",
-                                        loadingSilos
-                                          ?.map((ss: any) => ss.loading_issue_id)
-                                          .filter(Boolean),
-                                      ],
-                                    });
-                                  } catch (err: any) {
-                                    toast.error(err?.message || "Failed to complete loading");
-                                  }
-                                }}
-                              >
-                                {t("Complete")}
-                              </Button>
-                            ) : null}
+                            <Button
+                              size="sm"
+                              disabled={busyLoad !== null}
+                              onClick={() => void finishLoad(s, "complete")}
+                            >
+                              {busyLoad?.place === String(s.id) && busyLoad.step === "complete"
+                                ? t("Completing…")
+                                : t("Complete")}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busyLoad !== null}
+                              onClick={() => setLoadToCancel(s)}
+                            >
+                              {busyLoad?.place === String(s.id) && busyLoad.step === "cancel"
+                                ? t("Cancelling…")
+                                : t("Cancel")}
+                            </Button>
                           </div>
                         </div>
                       </div>
@@ -1790,14 +1512,12 @@ function Production() {
                       workflow="issue_to_production"
                       workflowId={group.issueId}
                       sourceTypes={["batti"]}
-                      destinations={(group.allocations || [])
-                        .filter((s: any) => s.activity_status === "loading")
-                        .map((s: any) => ({
-                          id: String(s.id),
-                          name: String(s.name),
-                          quantity: Number(s.loading_qty_qtl || 0),
-                          room: roomLeft(s, s.loading_qty_qtl),
-                        }))}
+                      destinations={(group.allocations || []).map((s: any) => ({
+                        id: String(s.id),
+                        name: String(s.name),
+                        quantity: s.sent_qty,
+                        room: roomLeft(s, s.sent_qty),
+                      }))}
                     />
                   </div>
                 </Card>
@@ -1805,9 +1525,7 @@ function Production() {
             })}
           </div>
         ) : (
-          <div className="text-sm text-muted-foreground">
-            {t("No paddy silos currently loading.")}
-          </div>
+          <div className="text-sm text-muted-foreground">{t("Nothing is loading right now.")}</div>
         )}
       </Card>
 
@@ -1866,7 +1584,7 @@ function Production() {
                         variant="secondary"
                         className="bg-emerald/10 text-emerald-900 border-emerald-200"
                       >
-                        {ip.paddy_batches?.variety || "Unknown"}
+                        {ip.paddy_batches?.variety || t("Unknown")}
                       </Badge>
                     </TableCell>
                     <TableCell className="text-sm font-mono">{getIssuedLot(ip) || "—"}</TableCell>
@@ -1931,6 +1649,7 @@ function Production() {
               <TableHead>{t("Batti")}</TableHead>
               <TableHead>{t("Date")}</TableHead>
               <TableHead className="text-right">{t("Paddy Used")}</TableHead>
+              <TableHead className="text-right">{t("Arrived")}</TableHead>
               <TableHead className="text-right">{t("Rice")}</TableHead>
             </TableRow>
           </TableHeader>
@@ -1945,6 +1664,9 @@ function Production() {
                 <TableCell className="text-sm">{fmtDate(r.run_date)}</TableCell>
                 <TableCell className="text-right font-mono text-sm">
                   {ton(r.paddy_used_qtl)}
+                </TableCell>
+                <TableCell className="text-right font-mono text-sm">
+                  {r.arrived_at ? ton(r.arrived_qtl ?? 0) : r.loading_place_id ? t("Loading") : "—"}
                 </TableCell>
                 <TableCell className="text-right font-mono text-sm">{ton(r.rice_qtl)}</TableCell>
               </TableRow>
