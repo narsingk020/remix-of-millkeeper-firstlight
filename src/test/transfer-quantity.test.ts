@@ -12,6 +12,14 @@ describe("a transfer cannot move more than the source holds or the destination h
     );
   });
 
+  it("stops grain that is waiting for Transfer Complete from being moved again", () => {
+    const issued = { ...source, reserved: 15 };
+    expect(transferQuantityProblem({ quantity: 26, source: issued, destination: null })).toBe(
+      "Only 25 ton is free to move from Paddy Silo C; the rest is waiting for Transfer Complete",
+    );
+    expect(transferQuantityProblem({ quantity: 25, source: issued, destination: null })).toBeNull();
+  });
+
   it("stops a quantity above the destination's room", () => {
     expect(transferQuantityProblem({ quantity: 35, source, destination: dryer })).toBe(
       "Dryer 1 has room for only 30 ton",

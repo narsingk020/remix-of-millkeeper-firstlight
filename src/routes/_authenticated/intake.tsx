@@ -523,8 +523,7 @@ function Intake() {
 
   const { data: agencies } = useQuery({
     queryKey: ["govt-agencies"],
-    queryFn: async () =>
-      loadedRows(await supabase.from("govt_agencies").select("*").order("name")),
+    queryFn: async () => loadedRows(await supabase.from("govt_agencies").select("*").order("name")),
   });
   const { data: parties } = useQuery({
     queryKey: ["parties"],
@@ -579,7 +578,7 @@ function Intake() {
           .select(
             "id, issue_name, process, issued_at, paddy_batches(id, batch_number, owner_name, owner_type, variety, paddy_intakes(lot_number)), production_runs!paddy_issued_for_production_id(paddy_used_qtl, created_at, paddy_silo_id)",
           )
-          .order("issued_at", { ascending: false })
+          .order("issued_at", { ascending: false }),
       ),
   });
   const { data: siloDryingEvents = [] } = useQuery({
@@ -591,7 +590,7 @@ function Intake() {
           .select(
             "id, qty, status, dryer_id, paddy_silo_id, unload_silo_id, dried_plant_batch_id, dried_plant_batches(batch_number), created_at, unloaded_at, process, variety, issued_group_key, process_done, rice_stage, plant_batch_id, cooked_plant_batch_id, paddy_issued_for_production_id, paddy_issued_for_production!drying_events_paddy_issued_for_production_id_fkey(issue_name, process, paddy_batches(batch_number, owner_name, owner_type, variety, paddy_intakes(lot_number)))",
           )
-          .order("created_at", { ascending: false })
+          .order("created_at", { ascending: false }),
       ),
   });
   // A Direct to Plant truck unloads into the same places Issue to Production may load into.
@@ -709,7 +708,7 @@ function Intake() {
           .from("paddy_intakes")
           .select("*, paddy_batches(batch_number, owner_name, variety, storage_choice)")
           .order("created_at", { ascending: false })
-          .limit(10)
+          .limit(10),
       ),
   });
   const { data: savedTruckOwners = [] } = useQuery({
@@ -1064,7 +1063,8 @@ function Intake() {
       p_issue_number: issueNumberForInsert(entry.issue_no),
     });
     if (issueError) throw issueError;
-    if (!issued?.batch_number) throw new Error(t("Failed to generate batch number from the database"));
+    if (!issued?.batch_number)
+      throw new Error(t("Failed to generate batch number from the database"));
     return issued as { id: string; batch_number: string };
   };
 
@@ -1530,6 +1530,7 @@ function Intake() {
               quantity: share.quantity,
               room: roomLeft(
                 reserved.find((entry: any) => String(entry.id) === String(share.id))?.place,
+                reserved.find((entry: any) => String(entry.id) === String(share.id))?.quantity,
               ),
             }))}
         />

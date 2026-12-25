@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { processKey } from "@/lib/processes";
 import { useProcesses } from "@/lib/use-processes";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/db";
 import { batchTimes, type PlaceActivity } from "@/lib/batch-times";
@@ -67,6 +67,7 @@ import {
   buildFinalRiceEntries,
   buildFinalRiceHistoryEntries,
   getDerivedQty,
+  nameMoveSides,
 } from "@/lib/inventory";
 import {
   historyBatchIdOf,
@@ -80,7 +81,12 @@ import { transferQuantityProblem } from "@/lib/storage-moves";
 import { isGodown, productLabel } from "@/lib/godown-arrivals";
 import { isStorageLocationHolding, restingStatus, roomLeft } from "@/lib/storage-activity";
 
-import { equipmentProcessDone, isCookerLikeType } from "@/lib/cooker-equipment";
+import {
+  cookerBatchToUnload,
+  equipmentProcessDone,
+  isCookerLikeType,
+} from "@/lib/cooker-equipment";
+import { createInFlight } from "@/lib/in-flight";
 import { TransferSideBox } from "@/components/transfer-side-box";
 import { RouteNotice } from "@/components/route-notice";
 import { useRouteNotices } from "@/lib/use-route-notices";
@@ -638,6 +644,31 @@ function formatBatchLabel(entry: InventoryEntry, siloType?: string) {
   return quantityText ? quantityText.slice(3) : "—";
 }
 
+/** What a godown or godown silo holds, one entry per lot with its product and variety. */
+function godownLotEntries(lots: any[] | null | undefined, godownId: unknown): InventoryEntry[] {
+  return (lots ?? [])
+    .filter((lot: any) => String(lot.godown_id) === String(godownId))
+    .map((lot: any) => ({
+      id: String(lot.id),
+      quantity: Number(lot.quantity_qtl || 0),
+      variety: lot.variety || "—",
+      processStage: "—",
+      product: productLabel(lot.product),
+      sourceLabel: lot.lot_number || "Lot",
+      lotNumber: lot.lot_number || "—",
+      movementHistory: [
+        {
+          id: String(lot.id),
+          label: "Godown lot",
+          qty: Number(lot.quantity_qtl || 0),
+          createdAt: lot.updated_at || new Date().toISOString(),
+        },
+      ],
+      loadedAt: lot.updated_at || null,
+      unloadedAt: null,
+    }));
+}
+
 /** The kinds of container the Silos transfer can move grain into, per kind it moves out of. */
 function siloTransferKinds(sourceType: string | null | undefined): string[] {
   return transferKindsFor(sourceType, DESTINATION_TYPES);
@@ -686,24 +717,15 @@ function Page() {
 
   const { data: silos } = useQuery({
     queryKey: ["silos-storage-places"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("storage_places")
-        .select(
-          "id, name, type, quantity, capacity, activity_status, loading_started_at, loaded_at, loading_qty_qtl, loading_process, loading_variety, drying_status, drying_qty, unloading_qty, unloading_started_at, drying_started_at, drying_completed_at",
-        )
-        .order("name");
-
-      if (error) {
-        console.error("Failed to load silos", error);
-        return [] as StorageSilo[];
-      }
-
-      return (data ?? []).map((silo: any) => ({
-        ...silo,
-        capacity: silo.capacity ?? null,
-      })) as StorageSilo[];
-    },
+    queryFn: async () =>
+      loadedRows(
+        await supabase
+          .from("storage_places")
+          .select(
+            "id, name, type, quantity, capacity, activity_status, loading_started_at, loaded_at, loading_qty_qtl, loading_process, loading_variety, drying_status, drying_qty, unloading_qty, unloading_started_at, drying_started_at, drying_completed_at",
+          )
+          .order("name"),
+      ).map((silo: any) => ({ ...silo, capacity: silo.capacity ?? null })) as StorageSilo[],
     refetchInterval: 3000,
   });
 
@@ -825,10 +847,8 @@ function Page() {
           p_dryer_ids: [destinationId],
           p_dryer_quantities: [qtyValue],
           p_dryer_orders: [1],
-          p_paddy_issued_for_production_id:
-            sourceAllocations[0]?.source_type === "paddy_batch"
-              ? ((entries[0] as any)?.sourceItem?.id ?? null)
-              : null,
+          // The input batch of the lot the issue is really taken from first.
+          p_paddy_issued_for_production_id: sourceAllocations[0]?.source_issue_id ?? null,
           p_source_allocations: sourceAllocations,
         });
         if (error) throw error;
@@ -839,11 +859,18 @@ function Page() {
         // The same unload the Plant starts, so it shows in the Plant's Active Batches and
         // is completed there.
         const boiler = sourceSilo.type === "boiler";
-        const operation = (cookerOperations as any[]).find(
-          (item) =>
-            String(item.cooker_id) === String(sourceId) &&
-            ["issued", "cooking", "completed"].includes(item.status),
+        const { operation, mostLeft } = cookerBatchToUnload(
+          cookerOperations as any[],
+          sourceId,
+          qtyValue,
         );
+        if (!operation && mostLeft > 0)
+          throw new Error(
+            t("One batch in {place} holds at most {quantity} ton. Unload each batch on its own.", {
+              place: sourceSilo.name,
+              quantity: Number(mostLeft.toFixed(3)),
+            }),
+          );
         if (!operation)
           throw new Error(
             boiler
@@ -918,12 +945,17 @@ function Page() {
           p_lots: storageMoveLots(storageEntries(sourceSilo, records), qtyValue),
         });
         if (error) throw error;
-        const { data: created } = await supabase
+        // The issue is saved by now; when its name cannot be read the message leaves it out.
+        const { data: created, error: nameError } = await supabase
           .from("mill_transfers")
           .select("batch_number")
           .eq("id", transferId)
           .maybeSingle();
-        return `${t("Issued to the mill as")} ${created?.batch_number ?? ""}. ${t("Choose where its rice is stored in Mill, Going to mill.")}`;
+        if (nameError) console.error("Silos could not read the Mill Batch number:", nameError);
+        const issuedAs = created?.batch_number
+          ? `${t("Issued to the mill as")} ${created.batch_number}`
+          : t("Issued to Mill");
+        return `${issuedAs}. ${t("Choose where its rice is stored in Mill, Going to mill.")}`;
       }
 
       if (sourceSilo.type === "final_rice_silo") {
@@ -941,18 +973,8 @@ function Page() {
     },
     onSuccess: (result) => {
       toast.success(typeof result === "string" ? result : t("Transfer completed"));
-      qc.invalidateQueries({ queryKey: ["active-unload-batches"] });
-      qc.invalidateQueries({ queryKey: ["silos-cooker-operations"] });
-      qc.invalidateQueries({ queryKey: ["silos-dried-plant-batches"] });
-      qc.invalidateQueries({ queryKey: ["silos-storage-places"] });
-      qc.invalidateQueries({ queryKey: ["silos-issued"] });
-      qc.invalidateQueries({ queryKey: ["silos-drying-events"] });
-      qc.invalidateQueries({ queryKey: ["silos-production-runs"] });
-      qc.invalidateQueries({ queryKey: ["silos-polishing-runs"] });
-      qc.invalidateQueries({ queryKey: ["silos-rice-sales"] });
-      qc.invalidateQueries({ queryKey: ["silos-godown-lot-inventory"] });
-      qc.invalidateQueries({ queryKey: ["silos-final-rice-destinations"] });
-      qc.invalidateQueries({ queryKey: ["mill-transfers"] });
+      // Plant, Mill and Production read the same stock, so every screen reads it again.
+      void qc.invalidateQueries();
       setTransferDialogOpen(false);
       setTransferDestinationId("");
       setTransferQuantity("");
@@ -961,7 +983,7 @@ function Page() {
       setTransferSourceId(null);
     },
     onError: (error: any) => {
-      toast.error(error.message || "Failed to complete unload transfer");
+      toast.error(error.message || t("Failed to complete unload transfer"));
     },
   });
 
@@ -1021,18 +1043,29 @@ function Page() {
       ),
   });
 
-  const { data: dryingEvents } = useQuery({
+  const { data: dryingEventRows } = useQuery({
     queryKey: ["silos-drying-events"],
     queryFn: async () =>
       loadedRows(
         await supabase
           .from("drying_events")
           .select(
-            "id, qty, status, dryer_id, paddy_silo_id, unload_silo_id, plant_batch_id, drying_session_id, dried_plant_batch_id, cooked_plant_batch_id, paddy_issued_for_production_id, dried_plant_batches(batch_number), created_at, unloaded_at, process, variety, process_done, rice_stage, issued_group_key, paddy_issued_for_production!drying_events_paddy_issued_for_production_id_fkey(issue_name, process, paddy_batches(batch_number, owner_name, variety, paddy_intakes(lot_number)))",
+            "id, qty, status, dryer_id, paddy_silo_id, unload_silo_id, plant_batch_id, drying_session_id, dried_plant_batch_id, cooked_plant_batch_id, paddy_issued_for_production_id, dried_plant_batches(batch_number), created_at, unloaded_at, process, variety, process_done, rice_stage, issued_group_key, source_place_id, destination_place_id, paddy_issued_for_production!drying_events_paddy_issued_for_production_id_fkey(issue_name, process, paddy_batches(batch_number, owner_name, variety, paddy_intakes(lot_number)))",
           )
           .order("created_at", { ascending: false }),
       ),
   });
+
+  // Each movement with the names of the places on both sides, for the movement history.
+  const dryingEvents = useMemo(
+    () =>
+      dryingEventRows &&
+      nameMoveSides(
+        dryingEventRows,
+        new Map((silos ?? []).map((silo) => [String(silo.id), silo.name])),
+      ),
+    [dryingEventRows, silos],
+  );
 
   const { data: plantBatches = [] } = useQuery({
     queryKey: ["silos-plant-batches"],
@@ -1063,20 +1096,16 @@ function Page() {
 
   const { data: activeUnloadBatches = [] } = useQuery({
     queryKey: ["active-unload-batches"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("active_unload_batches")
-        .select(
-          "id, dryer_id, status, unload_quantity, started_at, active_unload_destinations(target_silo_id, quantity)",
-        )
-        .eq("status", "transfer_pending")
-        .order("started_at", { ascending: false });
-      if (error) {
-        console.error("Failed to load active unload batches", error);
-        return [];
-      }
-      return data ?? [];
-    },
+    queryFn: async () =>
+      loadedRows(
+        await supabase
+          .from("active_unload_batches")
+          .select(
+            "id, dryer_id, status, unload_quantity, started_at, active_unload_destinations(target_silo_id, quantity)",
+          )
+          .eq("status", "transfer_pending")
+          .order("started_at", { ascending: false }),
+      ),
   });
 
   const { data: dryerRuns = [] } = useQuery({
@@ -1587,6 +1616,19 @@ function Page() {
     );
   }, [transferSourceId, silosWithDerivedQty]);
 
+  // Grain already issued from this silo and waiting for Transfer Complete in Plant.
+  const { data: transferReserved = 0 } = useQuery({
+    queryKey: ["silos-place-reserved", transferSourceId],
+    enabled: transferDialogOpen && isStorageKind(transferSourceSilo?.type),
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("storage_place_reserved", {
+        p_place_id: transferSourceId,
+      });
+      return Number(loadedRows({ data: [data], error })[0] ?? 0);
+    },
+    refetchInterval: 3000,
+  });
+
   // A heads-up when a transfer goes into a container that holds different grain. Never a block.
   const mismatchGuard = useMismatchGuard();
   const ownerAlerts = useOwnerAlerts();
@@ -1683,7 +1725,11 @@ function Page() {
   const transferQuantityNote = transferQuantityProblem({
     quantity: Number(transferQuantity || 0),
     source: transferSourceSilo
-      ? { name: transferSourceSilo.name, quantity: Number(transferSourceSilo.quantity || 0) }
+      ? {
+          name: transferSourceSilo.name,
+          quantity: Number(transferSourceSilo.quantity || 0),
+          reserved: transferReserved,
+        }
       : null,
     destination: transferDestinationSilo
       ? { name: transferDestinationSilo.name, room: roomLeft(transferDestinationSilo) }
@@ -1697,6 +1743,7 @@ function Page() {
           )
         : undefined,
   });
+  const transferInFlight = useRef(createInFlight());
   const submitTransfer = (muteRoute = false) => {
     if (!transferSourceId) return;
     const nextQty = Number(transferQuantity || 0);
@@ -1749,23 +1796,25 @@ function Page() {
         },
         transferGodownEntries,
       ),
-      async () => {
-        await unloadMutation.mutateAsync({
-          godown: transferGodown,
-          sourceId: transferSourceId,
-          destinationId: transferDestinationSilo ? String(transferDestinationSilo.id) : "",
-          quantity: nextQty,
-          remarks: transferRemarks,
-          adjustments: transferTakesAdjustments
-            ? adjustmentPayload(
-                transferAdjustments.filter(
-                  (entry) => entry.destinationId === String(transferDestinationSilo?.id ?? ""),
-                ),
-              )
-            : [],
-        });
-        if (muteRoute) transferRouteWarning.mute();
-      },
+      // A second tap before the first is saved is ignored.
+      () =>
+        transferInFlight.current.run("transfer", async () => {
+          await unloadMutation.mutateAsync({
+            godown: transferGodown,
+            sourceId: transferSourceId,
+            destinationId: transferDestinationSilo ? String(transferDestinationSilo.id) : "",
+            quantity: nextQty,
+            remarks: transferRemarks,
+            adjustments: transferTakesAdjustments
+              ? adjustmentPayload(
+                  transferAdjustments.filter(
+                    (entry) => entry.destinationId === String(transferDestinationSilo?.id ?? ""),
+                  ),
+                )
+              : [],
+          });
+          if (muteRoute) transferRouteWarning.mute();
+        }),
     );
   };
 
@@ -1789,27 +1838,7 @@ function Page() {
       if (silo.type === "dryer")
         return buildCurrentDryerEntries(silo.id, Number(silo.quantity || 0), dryingEvents ?? []);
       if (isCookerLikeType(silo.type)) return machineContents(silo.id, silo.type);
-      if (isGodownKind(silo.type))
-        return (godownLotInventory ?? [])
-          .filter((lot: any) => String(lot.godown_id) === String(silo.id))
-          .map((lot: any) => ({
-            id: String(lot.id),
-            quantity: Number(lot.quantity_qtl || 0),
-            variety: "—",
-            processStage: "—",
-            sourceLabel: lot.lot_number || "Lot",
-            lotNumber: lot.lot_number || "—",
-            movementHistory: [
-              {
-                id: String(lot.id),
-                label: "Godown lot",
-                qty: Number(lot.quantity_qtl || 0),
-                createdAt: lot.updated_at || new Date().toISOString(),
-              },
-            ],
-            loadedAt: lot.updated_at || null,
-            unloadedAt: null,
-          }));
+      if (isGodownKind(silo.type)) return godownLotEntries(godownLotInventory, silo.id);
       if (silo.type === "rice_silo")
         return buildRiceEntries(
           silo.id,
@@ -1841,27 +1870,7 @@ function Page() {
         return buildMillPaddyHistoryEntries(silo.id, dryingEvents ?? []);
       if (silo.type === "dryer") return buildDryerHistoryEntries(silo.id, dryingEvents ?? []);
       if (isCookerLikeType(silo.type)) return machineHistory(silo);
-      if (isGodownKind(silo.type))
-        return (godownLotInventory ?? [])
-          .filter((lot: any) => String(lot.godown_id) === String(silo.id))
-          .map((lot: any) => ({
-            id: String(lot.id),
-            quantity: Number(lot.quantity_qtl || 0),
-            variety: "—",
-            processStage: "—",
-            sourceLabel: lot.lot_number || "Lot",
-            lotNumber: lot.lot_number || "—",
-            movementHistory: [
-              {
-                id: String(lot.id),
-                label: "Godown lot",
-                qty: Number(lot.quantity_qtl || 0),
-                createdAt: lot.updated_at || new Date().toISOString(),
-              },
-            ],
-            loadedAt: lot.updated_at || null,
-            unloadedAt: null,
-          }));
+      if (isGodownKind(silo.type)) return godownLotEntries(godownLotInventory, silo.id);
       if (silo.type === "rice_silo")
         return buildRiceHistoryEntries(
           silo.id,
@@ -2052,26 +2061,7 @@ function Page() {
     }
 
     if (isGodownKind(selectedSilo.type)) {
-      return (godownLotInventory ?? [])
-        .filter((lot: any) => String(lot.godown_id) === String(selectedSilo.id))
-        .map((lot: any) => ({
-          id: String(lot.id),
-          quantity: Number(lot.quantity_qtl || 0),
-          variety: "—",
-          processStage: "—",
-          sourceLabel: lot.lot_number || "Lot",
-          lotNumber: lot.lot_number || "—",
-          movementHistory: [
-            {
-              id: String(lot.id),
-              label: "Godown lot",
-              qty: Number(lot.quantity_qtl || 0),
-              createdAt: lot.updated_at || new Date().toISOString(),
-            },
-          ],
-          loadedAt: lot.updated_at || null,
-          unloadedAt: null,
-        }));
+      return godownLotEntries(godownLotInventory, selectedSilo.id);
     }
 
     if (selectedSilo.type === "rice_silo") {
@@ -2133,26 +2123,7 @@ function Page() {
     }
 
     if (isGodownKind(selectedSilo.type)) {
-      return (godownLotInventory ?? [])
-        .filter((lot: any) => String(lot.godown_id) === String(selectedSilo.id))
-        .map((lot: any) => ({
-          id: String(lot.id),
-          quantity: Number(lot.quantity_qtl || 0),
-          variety: "—",
-          processStage: "—",
-          sourceLabel: lot.lot_number || "Lot",
-          lotNumber: lot.lot_number || "—",
-          movementHistory: [
-            {
-              id: String(lot.id),
-              label: "Godown lot",
-              qty: Number(lot.quantity_qtl || 0),
-              createdAt: lot.updated_at || new Date().toISOString(),
-            },
-          ],
-          loadedAt: lot.updated_at || null,
-          unloadedAt: null,
-        }));
+      return godownLotEntries(godownLotInventory, selectedSilo.id);
     }
 
     if (selectedSilo.type === "rice_silo") {
@@ -2281,7 +2252,7 @@ function Page() {
                   </div>
                   <div className="mt-2 text-xl font-semibold">{selectedSilo.name}</div>
                   <div className="text-xs text-muted-foreground mt-1">
-                    {TYPE_LABELS[selectedSilo.type] || selectedSilo.type}
+                    {t(TYPE_LABELS[selectedSilo.type] || selectedSilo.type)}
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -2381,6 +2352,7 @@ function Page() {
                         <Badge variant="secondary">{formatStoredExact(entry.quantity)}</Badge>
                       </div>
                       <div className="mt-1 text-xs text-muted-foreground">
+                        {entry.product ? `${t(entry.product)} · ` : null}
                         {t("Var:")} {entry.variety} {t("· Stage:")}{" "}
                         {sentenceCaseProcess(entry.processStage)} {t("· Source:")}{" "}
                         {entry.sourceLabel}
@@ -2669,8 +2641,8 @@ function Page() {
                                     onClick={() => setMovementShowAll((s) => !s)}
                                   >
                                     {movementShowAll
-                                      ? "Show less"
-                                      : `Show more (${list.length - 10} more)`}
+                                      ? t("Show less")
+                                      : t("Show more ({count} more)", { count: list.length - 10 })}
                                   </Button>
                                 </div>
                               ) : null}
@@ -2752,8 +2724,8 @@ function Page() {
                                     onClick={() => setMovementShowAll((s) => !s)}
                                   >
                                     {movementShowAll
-                                      ? "Show less"
-                                      : `Show more (${list.length - 10} more)`}
+                                      ? t("Show less")
+                                      : t("Show more ({count} more)", { count: list.length - 10 })}
                                   </Button>
                                 </div>
                               ) : null}
@@ -2835,8 +2807,8 @@ function Page() {
                                     onClick={() => setMovementShowAll((s) => !s)}
                                   >
                                     {movementShowAll
-                                      ? "Show less"
-                                      : `Show more (${list.length - 10} more)`}
+                                      ? t("Show less")
+                                      : t("Show more ({count} more)", { count: list.length - 10 })}
                                   </Button>
                                 </div>
                               ) : null}
@@ -2909,11 +2881,11 @@ function Page() {
   }
   const handleAssistantAsk = () => {
     const trimmedQuestion = assistantQuestion.trim();
-    setAssistantStatus("Asking...");
+    setAssistantStatus(t("Asking..."));
 
     if (!trimmedQuestion) {
-      setAssistantAnswer("Ask a question in plain English to get a silo-type summary.");
-      setAssistantStatus("Ready");
+      setAssistantAnswer(t("Ask a question in plain English to get a silo-type summary."));
+      setAssistantStatus(t("Ready"));
       return;
     }
 
@@ -2929,8 +2901,8 @@ function Page() {
       selectedStatus,
     );
 
-    setAssistantAnswer(answer || "No response could be generated.");
-    setAssistantStatus("Ready");
+    setAssistantAnswer(answer || t("No response could be generated."));
+    setAssistantStatus(t("Ready"));
   };
 
   const uniqueVarieties = useMemo(() => {
@@ -2979,7 +2951,11 @@ function Page() {
                   )
                 : silo.type === "final_rice_silo"
                   ? buildFinalRiceEntries(silo.id, finalRiceDestinations ?? [], dryingEvents ?? [])
-                  : [];
+                  : isGodownKind(silo.type)
+                    ? godownLotEntries(godownLotInventory, silo.id)
+                    : isCookerLikeType(silo.type)
+                      ? machineContents(silo.id, silo.type)
+                      : [];
 
       inventory.forEach((entry: InventoryEntry) => {
         const sourceItem = (entry as any).sourceItem;
@@ -3055,6 +3031,10 @@ function Page() {
     productionRuns,
     riceSales,
     polishingRuns,
+    finalRiceDestinations,
+    godownLotInventory,
+    cookerOperations,
+    cookerHoldings,
   ]);
 
   return (
@@ -3074,7 +3054,7 @@ function Page() {
             setTabControlsVisible((s) => ({ ...(s || {}), [activeTab]: !s[activeTab] }))
           }
         >
-          {tabControlsVisible[activeTab] ? "Hide Search and AI" : "Search and AI"}
+          {tabControlsVisible[activeTab] ? t("Hide Search and AI") : t("Search and AI")}
         </Button>
       </div>
 
@@ -3164,7 +3144,7 @@ function Page() {
                 </div>
               ) : null}
               <div className="rounded-2xl border border-border bg-slate-50 p-3 text-sm text-muted-foreground">
-                {assistantAnswer ?? "Ask a question and the AI response will appear here."}
+                {assistantAnswer ?? t("Ask a question and the AI response will appear here.")}
               </div>
             </div>
           </Card>
@@ -3177,7 +3157,9 @@ function Page() {
             <div className="text-xs uppercase tracking-wide text-muted-foreground">
               {t("Selected silo type")}
             </div>
-            <div className="mt-2 text-lg font-semibold">{TYPE_LABELS[activeTab] || "Unknown"}</div>
+            <div className="mt-2 text-lg font-semibold">
+              {t(TYPE_LABELS[activeTab] || "Unknown")}
+            </div>
           </div>
           <div className="rounded-3xl border border-border p-4 bg-background">
             <div className="text-xs uppercase tracking-wide text-muted-foreground">
@@ -3246,27 +3228,7 @@ function Page() {
                             if (isCookerLikeType(silo.type))
                               return machineContents(silo.id, silo.type);
                             if (isGodownKind(silo.type))
-                              return (godownLotInventory ?? [])
-                                .filter((lot: any) => String(lot.godown_id) === String(silo.id))
-                                .map((lot: any) => ({
-                                  id: String(lot.id),
-                                  quantity: Number(lot.quantity_qtl || 0),
-                                  variety: lot.variety || "—",
-                                  processStage: "—",
-                                  product: productLabel(lot.product),
-                                  sourceLabel: lot.lot_number || "Lot",
-                                  lotNumber: lot.lot_number || "—",
-                                  movementHistory: [
-                                    {
-                                      id: String(lot.id),
-                                      label: "Godown lot",
-                                      qty: Number(lot.quantity_qtl || 0),
-                                      createdAt: lot.updated_at || new Date().toISOString(),
-                                    },
-                                  ],
-                                  loadedAt: lot.updated_at || null,
-                                  unloadedAt: null,
-                                }));
+                              return godownLotEntries(godownLotInventory, silo.id);
                             if (silo.type === "rice_silo")
                               return buildRiceEntries(
                                 silo.id,
@@ -3306,27 +3268,7 @@ function Page() {
                               return buildDryerHistoryEntries(silo.id, dryingEvents ?? []);
                             if (isCookerLikeType(silo.type)) return machineHistory(silo);
                             if (isGodownKind(silo.type))
-                              return (godownLotInventory ?? [])
-                                .filter((lot: any) => String(lot.godown_id) === String(silo.id))
-                                .map((lot: any) => ({
-                                  id: String(lot.id),
-                                  quantity: Number(lot.quantity_qtl || 0),
-                                  variety: lot.variety || "—",
-                                  processStage: "—",
-                                  product: productLabel(lot.product),
-                                  sourceLabel: lot.lot_number || "Lot",
-                                  lotNumber: lot.lot_number || "—",
-                                  movementHistory: [
-                                    {
-                                      id: String(lot.id),
-                                      label: "Godown lot",
-                                      qty: Number(lot.quantity_qtl || 0),
-                                      createdAt: lot.updated_at || new Date().toISOString(),
-                                    },
-                                  ],
-                                  loadedAt: lot.updated_at || null,
-                                  unloadedAt: null,
-                                }));
+                              return godownLotEntries(godownLotInventory, silo.id);
                             if (silo.type === "rice_silo")
                               return buildRiceHistoryEntries(
                                 silo.id,
@@ -3466,7 +3408,7 @@ function Page() {
                             <StorageActivityCard
                               key={silo.id}
                               id={silo.id}
-                              name={silo.name || "Unnamed silo"}
+                              name={silo.name || t("Unnamed silo")}
                               type={TYPE_LABELS[silo.type] || silo.type}
                               quantity={quantity}
                               capacity={capacity}
@@ -3555,7 +3497,7 @@ function Page() {
           <DialogHeader>
             <DialogTitle>{t("Unload / transfer inventory")}</DialogTitle>
             <DialogDescription>
-              {t("Move stock from")} {transferSourceSilo?.name || "the selected silo"}{" "}
+              {t("Move stock from")} {transferSourceSilo?.name || t("the selected silo")}{" "}
               {t("to a destination allowed in Settings.")}
             </DialogDescription>
           </DialogHeader>
@@ -3607,7 +3549,7 @@ function Page() {
                   )}
                   {transferDestinationOptions.map((option) => (
                     <SelectItem key={option.id} value={option.id}>
-                      {option.name} ({TYPE_LABELS[option.type] || option.type})
+                      {option.name} ({t(TYPE_LABELS[option.type] || option.type)})
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -3624,6 +3566,16 @@ function Page() {
                 value={transferQuantity}
                 onChange={(event) => setTransferQuantity(event.target.value)}
               />
+              {transferReserved > 0 && !transferQuantityNote && (
+                <p className="text-sm text-muted-foreground">
+                  {t(
+                    "{quantity} ton is waiting for Transfer Complete in Plant and cannot be moved.",
+                    {
+                      quantity: Number(transferReserved.toFixed(3)),
+                    },
+                  )}
+                </p>
+              )}
               {transferQuantityNote && (
                 <p className="text-sm text-destructive" role="alert">
                   {transferQuantityNote}

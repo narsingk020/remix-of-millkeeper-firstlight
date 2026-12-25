@@ -1523,6 +1523,7 @@ export type Database = {
         Row: {
           cooked_plant_batch_id: string | null
           created_at: string
+          destination_place_id: string | null
           dried_plant_batch_id: string | null
           dryer_id: string | null
           dryer_selection_order: number | null
@@ -1538,6 +1539,7 @@ export type Database = {
           rice_stage: string | null
           sale_id: string | null
           silo_selection_order: number | null
+          source_place_id: string | null
           status: string
           unload_silo_id: string | null
           unloaded_at: string | null
@@ -1547,6 +1549,7 @@ export type Database = {
         Insert: {
           cooked_plant_batch_id?: string | null
           created_at?: string
+          destination_place_id?: string | null
           dried_plant_batch_id?: string | null
           dryer_id?: string | null
           dryer_selection_order?: number | null
@@ -1562,6 +1565,7 @@ export type Database = {
           rice_stage?: string | null
           sale_id?: string | null
           silo_selection_order?: number | null
+          source_place_id?: string | null
           status?: string
           unload_silo_id?: string | null
           unloaded_at?: string | null
@@ -1570,6 +1574,7 @@ export type Database = {
         Update: {
           cooked_plant_batch_id?: string | null
           created_at?: string
+          destination_place_id?: string | null
           dried_plant_batch_id?: string | null
           dryer_id?: string | null
           dryer_selection_order?: number | null
@@ -1585,6 +1590,7 @@ export type Database = {
           rice_stage?: string | null
           sale_id?: string | null
           silo_selection_order?: number | null
+          source_place_id?: string | null
           status?: string
           unload_silo_id?: string | null
           unloaded_at?: string | null
@@ -1596,6 +1602,13 @@ export type Database = {
             columns: ["cooked_plant_batch_id"]
             isOneToOne: false
             referencedRelation: "cooked_plant_batches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "drying_events_destination_place_id_fkey"
+            columns: ["destination_place_id"]
+            isOneToOne: false
+            referencedRelation: "storage_places"
             referencedColumns: ["id"]
           },
           {
@@ -1638,6 +1651,13 @@ export type Database = {
             columns: ["sale_id"]
             isOneToOne: false
             referencedRelation: "sales"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "drying_events_source_place_id_fkey"
+            columns: ["source_place_id"]
+            isOneToOne: false
+            referencedRelation: "storage_places"
             referencedColumns: ["id"]
           },
           {
@@ -5800,6 +5820,10 @@ export type Database = {
           p_workflow_id: string
         }
         Returns: number
+      }
+      transfer_destination_allowed: {
+        Args: { p_destination_id: string; p_source_type: string }
+        Returns: boolean
       }
       unload_from_dried_batch: {
         Args: { p_dried_batch_id: string; p_unload_quantity: number }

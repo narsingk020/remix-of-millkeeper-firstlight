@@ -4699,6 +4699,7 @@ function PlantPage() {
                     quantity: dest.qty,
                     room: roomLeft(
                       allPlaces.find((place: any) => String(place.id) === String(dest.destId)),
+                      transferred ? 0 : dest.qty,
                     ),
                   }))}
                 />

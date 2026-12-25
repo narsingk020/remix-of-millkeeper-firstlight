@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { defaultProcessKey } from "@/lib/processes";
 import { useProcesses } from "@/lib/use-processes";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -208,7 +209,7 @@ function Page() {
     pending.forEach((run) => {
       const issueName =
         (run.paddy_issued_for_production as any)?.issue_name?.trim() || "Input Batch";
-      const process = (run.paddy_issued_for_production as any)?.process || "raw rice";
+      const process = (run.paddy_issued_for_production as any)?.process || defaultProcessKey();
       const processLabel = sentenceCaseProcess(process);
       const lot = ((run.paddy_batches as any)?.paddy_intakes?.[0]?.lot_number || "").trim();
       const key = `${issueName}||${process}`;
@@ -236,7 +237,7 @@ function Page() {
     // Include mill-issued records that may not have production_runs yet
     (millIssuedPendingOnly ?? []).forEach((issued: any) => {
       const issueName = (issued.issue_name || "").trim() || "Input Batch";
-      const process = (issued.process || "raw rice").toString();
+      const process = (issued.process || defaultProcessKey()).toString();
       const combinedKey = `${issueName}||${process}`;
       if (map.has(combinedKey)) return; // prefer existing run-based groups
 
@@ -317,7 +318,7 @@ function Page() {
         key,
         issueName,
         processLabel: sentenceCaseProcess(
-          (run.paddy_issued_for_production as any)?.process || "raw rice",
+          (run.paddy_issued_for_production as any)?.process || defaultProcessKey(),
         ),
         lotDisplay: "",
         displayLabel: issueName,
@@ -1032,7 +1033,7 @@ function IssueToPolisherForm({
                     processStage: sentenceCaseProcess(
                       (millIssuedMap ? millIssuedMap[rb.mill_issued_id]?.process : undefined) ||
                         rb.process ||
-                        "raw rice",
+                        defaultProcessKey(),
                     ),
                     sourceLabel: rb.batch_number || "RB",
                     loadedAt: rb.created_at || null,
@@ -1295,7 +1296,7 @@ function IssueToPolisherForm({
                               ? millIssuedMap[rb.mill_issued_id]?.process
                               : undefined) ||
                               rb.process ||
-                              "raw rice",
+                              defaultProcessKey(),
                           ),
                           sourceLabel: rb.batch_number || "RB",
                           loadedAt: rb.created_at || null,
@@ -2155,7 +2156,7 @@ function PendingInputBatchEditor({
                     processStage: sentenceCaseProcess(
                       (run.paddy_issued_for_production as any)?.process ||
                         run.paddy_issued_for_production?.process ||
-                        "raw rice",
+                        defaultProcessKey(),
                     ),
                     sourceLabel: run.batch_id || run.paddy_batches?.batch_number || "Run",
                     loadedAt: run.run_date || null,

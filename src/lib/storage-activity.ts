@@ -68,12 +68,22 @@ export function fillPercent(
   return Math.min(100, Math.max(0, Math.round((toStorageNumber(quantity) / full) * 100)));
 }
 
-/** The room left in a place for grain to arrive, or null when it has no capacity set. */
+/**
+ * The room left in a place for grain to arrive, or null when it has no capacity set. Loads
+ * already on their way in take up room too, the same as the database counts it; `own` is the
+ * part of them that belongs to the very movement the room is asked for.
+ */
 export function roomLeft(
-  place?: { capacity?: number | string | null; quantity?: number | string | null } | null,
+  place?: {
+    capacity?: number | string | null;
+    quantity?: number | string | null;
+    loading_qty_qtl?: number | string | null;
+  } | null,
+  own: number | string | null = 0,
 ): number | null {
   if (!place || place.capacity == null) return null;
-  return Math.max(0, toStorageNumber(place.capacity) - toStorageNumber(place.quantity));
+  const arriving = Math.max(0, toStorageNumber(place.loading_qty_qtl) - toStorageNumber(own));
+  return Math.max(0, toStorageNumber(place.capacity) - toStorageNumber(place.quantity) - arriving);
 }
 
 const words = (value: string) => {

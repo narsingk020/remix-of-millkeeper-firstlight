@@ -160,5 +160,18 @@ Checked by clicking in the preview on 25 Dec 2026: silo over-issue blocked, Silo
 - [x] Two Stored Directly trucks can share a lot number (or have none) in one place.
 - [x] Screen: double-tap locks, failed lists say so (Intake, Party Details), room check counts other arriving loads, labels translated, removed photos deleted, failed photo links say so.
 - [ ] Not clicked in the app (no account in this copy); database steps tried in a run that was undone.
-- [ ] Still open from before: a Cooker/Boiler unload's arrival record does not name the source machine; the "raw rice" default remains in `start_cooking_load`, `issue_to_mill`, `issue_mill_batch`, `start_issue_to_production` and the Production Output screen.
-- Look affected, not changed: Silos, Mill and Issue to Production steps do not themselves refuse a godown arrival with no details (their screens always send them).
+- [x] A Cooker/Boiler unload's arrival record names its machine; no fixed "raw rice" default is left in the database steps or Production Output.
+- Look affected, not changed: Issue to Production does not itself refuse a godown arrival with no details (its screen always sends them).
+
+## Silos audit fixes, in sync with Plant (25 Dec 2026)
+
+- [x] Room left counts loads already on their way in; grain waiting for Transfer Complete is not offered as free.
+- [x] Moves into a godown from Silos or the Mill keep their own lot, product and variety, and need a lot number.
+- [x] Silos moves are refused by the database when Settings does not allow them.
+- [x] Arriving grain no longer renames a place that already holds grain.
+- [x] Cooker/Boiler unloads from Silos take a batch that is ready and holds enough; a Dryer issue names the lot really used.
+- [x] Movement history names the place on both sides, also for a Cooker/Boiler and for moves with deductions.
+- [x] Double-tap lock on Transfer, failed lists say so, godown product and variety, search covers godowns, cookers and boilers, labels translated.
+- Tried on a throwaway copy of the database and in the Silos screen with made-up data; no account in this copy, so no real sign-in.
+- [ ] Not tried on screen: Cooker/Boiler unload and Dryer issue started from Silos, storing rice from Mill.
+- Staff and permission checks left alone, as asked.

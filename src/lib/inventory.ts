@@ -231,6 +231,26 @@ function loadEventBatchName(event: any, fallback?: string | null) {
   return fallback || "Drying batch";
 }
 
+/**
+ * Names the place on each side of a movement, so a silo's history says where grain came from
+ * and where it went. A cooker or boiler, and a move with deductions or additions, are named
+ * in their own columns; otherwise the silo and dryer columns say it.
+ */
+export function nameMoveSides(events: readonly any[], names: ReadonlyMap<string, string>): any[] {
+  const nameOf = (id: unknown) => (id ? names.get(String(id)) : undefined);
+  return events.map((event) =>
+    event.status !== "unloaded"
+      ? event
+      : {
+          ...event,
+          source_name: nameOf(event.source_place_id ?? event.paddy_silo_id ?? event.dryer_id),
+          destination_name: nameOf(
+            event.destination_place_id ?? event.unload_silo_id ?? event.dryer_id,
+          ),
+        },
+  );
+}
+
 function buildPaddyTimeline(siloId: string, issued: any[] = [], dryingEvents: any[] = []) {
   const assignmentEvents: Array<{
     type: "assign";
@@ -240,7 +260,7 @@ function buildPaddyTimeline(siloId: string, issued: any[] = [], dryingEvents: an
     label: string;
     movementHistory?: InventoryMovementHistory[];
   }> = [];
-  const drainEvents: Array<{ type: "drain"; qty: number; createdAt: number }> = [];
+  const drainEvents: Array<{ type: "drain"; qty: number; createdAt: number; to?: string }> = [];
 
   (issued ?? []).forEach((item: any) => {
     const runs = Array.isArray(item.production_runs)
@@ -341,11 +361,13 @@ function buildPaddyTimeline(siloId: string, issued: any[] = [], dryingEvents: an
             label:
               event.status === "issued_to_production"
                 ? "Received from production"
-                : event.cooked_plant_batch_id
-                  ? /done-boiled/i.test(String(event.process_done || ""))
-                    ? "Received from boiler"
-                    : "Received from cooker"
-                  : "Received from dryer",
+                : event.source_name
+                  ? `Received from ${event.source_name}`
+                  : event.cooked_plant_batch_id
+                    ? /done-boiled/i.test(String(event.process_done || ""))
+                      ? "Received from boiler"
+                      : "Received from cooker"
+                    : "Received from dryer",
             qty,
             createdAt: event.unloaded_at || event.created_at || null,
           },
@@ -362,6 +384,7 @@ function buildPaddyTimeline(siloId: string, issued: any[] = [], dryingEvents: an
         type: "drain",
         qty,
         createdAt: new Date(event.created_at || 0).getTime(),
+        to: event.destination_name,
       });
     }
   });
@@ -405,7 +428,7 @@ export function buildPaddyEntries(
       const drainedQty = Math.min(current.remainingQty, remainingDrain);
       const drainEvent = {
         id: `${siloId}-${current.label}-drain-${event.createdAt}-${remainingDrain}`,
-        label: "Drained from batch",
+        label: `Drained from batch${event.to ? ` to ${event.to}` : ""}`,
         qty: drainedQty,
         createdAt: event.createdAt || null,
       };
@@ -507,7 +530,7 @@ export function buildPaddyHistoryEntries(
       const consumed = Math.min(current.remainingQty, remainingDrain);
       const drainEntry = {
         id: `${current.id}-drain-${event.createdAt}-${remainingDrain}`,
-        label: `Drained from ${current.label}`,
+        label: `Drained from ${current.label}${event.to ? ` to ${event.to}` : ""}`,
         qty: consumed,
         createdAt: event.createdAt || null,
       };
@@ -608,7 +631,7 @@ export function buildMillPaddyHistoryEntries(
         movementHistory: [
           {
             id: `mill-history-${siloId}-${index}-0`,
-            label: `Unloaded from dryer`,
+            label: `Unloaded from ${event.source_name ?? "dryer"}`,
             qty: toNumber(event.qty),
             createdAt: event.unloaded_at || event.created_at || null,
           },
@@ -857,7 +880,7 @@ export function buildDryerHistoryEntries(
     movementHistory: InventoryMovementHistory[];
     batchKey: string;
   }> = [];
-  const drainEvents: Array<{ type: "drain"; qty: number; createdAt: number }> = [];
+  const drainEvents: Array<{ type: "drain"; qty: number; createdAt: number; to?: string }> = [];
 
   events.forEach((event: any, index: number) => {
     const qty = toNumber(event.qty);

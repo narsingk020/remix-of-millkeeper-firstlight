@@ -1390,7 +1390,7 @@ export function CookerWorkflow({
         await supabase
           .from("storage_places")
           .select(
-            "id, name, type, quantity, capacity, activity_status, loading_process, loading_variety",
+            "id, name, type, quantity, capacity, activity_status, loading_qty_qtl, loading_process, loading_variety",
           )
           .in("type", [...STORAGE_KINDS])
           .order("name"),
@@ -1403,7 +1403,7 @@ export function CookerWorkflow({
         await supabase
           .from("storage_places")
           .select(
-            "id, name, type, quantity, capacity, activity_status, loading_process, loading_variety",
+            "id, name, type, quantity, capacity, activity_status, loading_qty_qtl, loading_process, loading_variety",
           )
           .eq("type", equipment)
           .order("name"),
@@ -1596,7 +1596,7 @@ export function CookerWorkflow({
         await supabase
           .from("storage_places")
           .select(
-            "id, name, type, quantity, capacity, activity_status, loading_process, loading_variety",
+            "id, name, type, quantity, capacity, activity_status, loading_qty_qtl, loading_process, loading_variety",
           )
           .in("type", [
             "paddy_silo",
@@ -2818,7 +2818,7 @@ export function CookerWorkflow({
                 id: String(destination.target_silo_id),
                 name: destination.place?.name ?? "—",
                 quantity: Number(destination.quantity || 0),
-                room: roomLeft(destination.place),
+                room: roomLeft(destination.place, transferred ? 0 : destination.quantity),
               }))}
             />
           </div>
@@ -3559,7 +3559,7 @@ export function CookerWorkflow({
                                     id: String(entry.cooker_id),
                                     name: cooker?.name || w("Cooker"),
                                     quantity: Number(entry.quantity || 0),
-                                    room: roomLeft(cooker),
+                                    room: roomLeft(cooker, entry.quantity),
                                   },
                                 ]}
                               />

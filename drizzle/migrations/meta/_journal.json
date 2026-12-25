@@ -1,5 +1,13 @@
 {
   "version": "7",
   "dialect": "postgresql",
-  "entries": []
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798195875078,
+      "tag": "0000_silos_plant_sync",
+      "breakpoints": true
+    }
+  ]
 }

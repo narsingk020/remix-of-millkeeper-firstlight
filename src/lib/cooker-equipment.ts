@@ -12,6 +12,44 @@ export function isCookerLikeType(type: unknown): boolean {
   return type === "cooker" || type === "boiler";
 }
 
+const firstRow = (relation: any): any => (Array.isArray(relation) ? relation[0] : relation) ?? null;
+
+/** What is left to unload of one cooker or boiler batch. */
+function leftToUnload(operation: any): number {
+  const batch =
+    firstRow(operation.cooked_plant_batches) ?? firstRow(operation.cooker_plant_batches) ?? null;
+  return Number(batch?.remaining_quantity ?? operation.quantity ?? 0);
+}
+
+/**
+ * The batch an unload of `quantity` is taken from: one that still holds that much, a finished
+ * batch before one still running, and one not started yet last; the newest of equals, the way
+ * Plant picks it. An unload already under way is never picked again.
+ */
+export function cookerBatchToUnload(
+  operations: readonly any[],
+  machineId: unknown,
+  quantity: number,
+): { operation: any | null; mostLeft: number } {
+  const order = ["completed", "cooking", "issued"];
+  const ready = operations
+    .filter(
+      (item) =>
+        String(item.cooker_id) === String(machineId) &&
+        order.includes(item.status) &&
+        leftToUnload(item) > 0.0001,
+    )
+    .sort(
+      (a, b) =>
+        order.indexOf(a.status) - order.indexOf(b.status) ||
+        new Date(b.issued_at || 0).getTime() - new Date(a.issued_at || 0).getTime(),
+    );
+  return {
+    operation: ready.find((item) => quantity <= leftToUnload(item) + 0.0001) ?? null,
+    mostLeft: Math.max(0, ...ready.map(leftToUnload)),
+  };
+}
+
 const BOILER_WORDS: Array<[RegExp, string]> = [
   [/COOKERS/g, "BOILERS"],
   [/COOKER/g, "BOILER"],

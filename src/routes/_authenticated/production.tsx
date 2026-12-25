@@ -1796,7 +1796,7 @@ function Production() {
                           id: String(s.id),
                           name: String(s.name),
                           quantity: Number(s.loading_qty_qtl || 0),
-                          room: roomLeft(s),
+                          room: roomLeft(s, s.loading_qty_qtl),
                         }))}
                     />
                   </div>

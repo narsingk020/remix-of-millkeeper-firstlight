@@ -197,7 +197,7 @@ export function IssueToDryerPanel() {
         await supabase
           .from("storage_places")
           .select(
-            "id, name, quantity, capacity, activity_status, drying_status, loading_process, loading_variety",
+            "id, name, quantity, capacity, activity_status, drying_status, loading_qty_qtl, loading_process, loading_variety",
           )
           .eq("type", "dryer")
           .order("name"),
@@ -1023,7 +1023,7 @@ export function IssueToDryerPanel() {
                 id: String(event.dryer_id),
                 name: destinationRecords[index]?.name ?? t("Dryer"),
                 quantity: Number(event.qty || 0),
-                room: roomLeft(destinationRecords[index]),
+                room: roomLeft(destinationRecords[index], transferred ? 0 : event.qty),
               }))}
             />
           ) : null}

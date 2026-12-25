@@ -64,4 +64,11 @@ describe("what a storage card says about a place", () => {
     expect(roomLeft({ capacity: 30, quantity: 34 })).toBe(0);
     expect(roomLeft({ capacity: null, quantity: 5 })).toBeNull();
   });
+
+  it("counts loads on their way in, except the movement's own", () => {
+    const place = { capacity: 30, quantity: 10, loading_qty_qtl: 8 };
+    expect(roomLeft(place)).toBe(12);
+    expect(roomLeft(place, 5)).toBe(17);
+    expect(roomLeft(place, 8)).toBe(20);
+  });
 });

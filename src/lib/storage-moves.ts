@@ -269,7 +269,8 @@ export function storageMoveLots(
  */
 export function transferQuantityProblem(input: {
   quantity: number;
-  source: { name: string; quantity: number } | null;
+  /** `reserved` is what is already issued from the source and waiting for Transfer Complete. */
+  source: { name: string; quantity: number; reserved?: number } | null;
   destination: { name: string; room: number | null } | null;
   /** What reaches the destination after deductions and additions, when it differs from `quantity`. */
   arriving?: number;
@@ -279,6 +280,9 @@ export function transferQuantityProblem(input: {
   if (!(quantity > 0)) return null;
   if (source && quantity > source.quantity + 0.0001)
     return `Only ${Number(source.quantity.toFixed(3))} ton is in ${source.name} to move`;
+  const free = source ? Math.max(0, source.quantity - (source.reserved ?? 0)) : 0;
+  if (source && quantity > free + 0.0001)
+    return `Only ${Number(free.toFixed(3))} ton is free to move from ${source.name}; the rest is waiting for Transfer Complete`;
   if (destination && destination.room != null && arriving > destination.room + 0.0001)
     return `${destination.name} has room for only ${Number(destination.room.toFixed(3))} ton`;
   return null;

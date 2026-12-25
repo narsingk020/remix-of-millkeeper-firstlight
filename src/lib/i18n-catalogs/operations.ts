@@ -813,4 +813,22 @@ export const teOperations: Record<string, string> = {
   "—": "—",
   "Silo {silo} does not have enough remaining capacity for the allocated quantity.":
     "కేటాయించిన పరిమాణానికి సరిపడా సామర్థ్యం సైలో {silo}లో లేదు.",
+  "Asking...": "అడుగుతోంది...",
+  Ready: "సిద్ధం",
+  "Ask a question in plain English to get a silo-type summary.":
+    "ఈ రకం సైలోల సారాంశం కోసం సాధారణ ఆంగ్లంలో ప్రశ్న అడగండి.",
+  "No response could be generated.": "సమాధానం ఇవ్వడం సాధ్యం కాలేదు.",
+  "Ask a question and the AI response will appear here.":
+    "ప్రశ్న అడగండి, AI సమాధానం ఇక్కడ కనిపిస్తుంది.",
+  "Search and AI": "వెతుకులాట మరియు AI",
+  "Hide Search and AI": "వెతుకులాట మరియు AI దాచు",
+  "Show less": "తక్కువ చూపు",
+  "Show more ({count} more)": "మరిన్ని చూపు (ఇంకా {count})",
+  "Unnamed silo": "పేరు లేని సైలో",
+  "the selected silo": "ఎంచుకున్న సైలో",
+  Unknown: "తెలియదు",
+  "{quantity} ton is waiting for Transfer Complete in Plant and cannot be moved.":
+    "{quantity} టన్నులు ప్లాంట్‌లో బదిలీ పూర్తి కోసం వేచి ఉన్నాయి, వాటిని తరలించలేరు.",
+  "One batch in {place} holds at most {quantity} ton. Unload each batch on its own.":
+    "{place}లో ఒక బ్యాచ్‌లో గరిష్టంగా {quantity} టన్నులు ఉన్నాయి. ఒక్కో బ్యాచ్‌ను విడిగా అన్‌లోడ్ చేయండి.",
 };
